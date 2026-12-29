@@ -179,6 +179,7 @@ impl Render for StatusBar {
         });
         let forwards = (summary.forwards > 0).then(|| {
             Button::new("status-forwards")
+                .cursor_pointer()
                 .icon(IconName::ArrowRightLeft)
                 .label(t!("status.forwards", count = summary.forwards).to_string())
                 .ghost()

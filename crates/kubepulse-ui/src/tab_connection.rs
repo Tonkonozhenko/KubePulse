@@ -96,6 +96,7 @@ pub fn connection_notes(
         let (model, context) = (model.clone(), key.context.clone());
         notes.push(
             Button::new("tab-connect")
+                .cursor_pointer()
                 .icon(IconName::Plug)
                 .label(t!("cluster.connect").to_string())
                 .on_click(move |_, _, cx| model.read(cx).connect(&context))

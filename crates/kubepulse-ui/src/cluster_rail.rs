@@ -85,11 +85,13 @@ pub fn request_disconnect(
                     .gap_2()
                     .child(
                         Button::new("disconnect-cancel")
+                            .cursor_pointer()
                             .label(t!("common.cancel").to_string())
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("disconnect-confirm")
+                            .cursor_pointer()
                             .icon(IconName::Unplug)
                             .label(t!("cluster.disconnect").to_string())
                             .on_click(move |_, window, cx| {
@@ -546,6 +548,7 @@ impl Render for ClusterRail {
                     })
                     .trigger(
                         Button::new("rail-search")
+                            .cursor_pointer()
                             .icon(IconName::Search)
                             .ghost()
                             .tooltip(t!("rail.search").to_string()),
@@ -571,6 +574,7 @@ impl Render for ClusterRail {
                     Popover::new("kubeconfig-errors-popover")
                         .trigger(
                             Button::new("rail-errors")
+                                .cursor_pointer()
                                 .icon(IconName::TriangleAlert)
                                 .ghost()
                                 .tooltip(t!("rail.kubeconfig_errors").to_string()),
@@ -595,6 +599,7 @@ impl Render for ClusterRail {
             })
             .child(
                 Button::new("rail-forwards")
+                    .cursor_pointer()
                     .icon(IconName::ArrowRightLeft)
                     .ghost()
                     .tooltip(t!("forward.title").to_string())
@@ -604,6 +609,7 @@ impl Render for ClusterRail {
             )
             .child(
                 Button::new("rail-local-terminal")
+                    .cursor_pointer()
                     .icon(IconName::SquareTerminal)
                     .ghost()
                     .tooltip(t!("local_terminal.open").to_string())
@@ -613,6 +619,7 @@ impl Render for ClusterRail {
             )
             .child(
                 Button::new("rail-settings")
+                    .cursor_pointer()
                     .icon(IconName::Settings)
                     .ghost()
                     .tooltip(t!("settings.title").to_string())

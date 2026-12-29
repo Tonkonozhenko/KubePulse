@@ -9,6 +9,11 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const YEAR: i64 = 365 * DAY;
 
+/// Up to this age an object is as fresh as it gets, and from `SETTLED` on it is
+/// not fresh at all.
+const NEW: i64 = MINUTE;
+const SETTLED: i64 = DAY;
+
 #[derive(Clone, Copy)]
 enum Unit {
     Seconds,
@@ -38,11 +43,25 @@ fn two(seconds: i64, large: (i64, Unit), small: (i64, Unit)) -> String {
     }
 }
 
+/// Seconds since `text`, or `None` if it is not an RFC 3339 time or lies in the
+/// future.
+fn elapsed(text: &str, now: DateTime<Utc>) -> Option<i64> {
+    let time = DateTime::parse_from_rfc3339(text).ok()?;
+    let seconds = (now - time.with_timezone(&Utc)).num_seconds();
+    (seconds >= 0).then_some(seconds)
+}
+
+/// How new a time is, from 1 down to 0. It falls with the logarithm of the age,
+/// so that minutes differ as visibly as hours do.
+pub fn freshness(text: &str, now: DateTime<Utc>) -> Option<f32> {
+    let seconds = elapsed(text, now)?.clamp(NEW, SETTLED) as f32;
+    Some((SETTLED as f32 / seconds).ln() / (SETTLED as f32 / NEW as f32).ln())
+}
+
 /// The time since `text`, or `None` if it is not an RFC 3339 time or lies in
 /// the future, in which case it is shown as received.
 pub fn age(text: &str, now: DateTime<Utc>) -> Option<String> {
-    let time = DateTime::parse_from_rfc3339(text).ok()?;
-    let seconds = (now - time.with_timezone(&Utc)).num_seconds();
+    let seconds = elapsed(text, now)?;
     let (s, m, h, d, y) = (
         (1, Unit::Seconds),
         (MINUTE, Unit::Minutes),
@@ -50,9 +69,7 @@ pub fn age(text: &str, now: DateTime<Utc>) -> Option<String> {
         (DAY, Unit::Days),
         (YEAR, Unit::Years),
     );
-    Some(if seconds < 0 {
-        return None;
-    } else if seconds < 2 * MINUTE {
+    Some(if seconds < 2 * MINUTE {
         part(seconds, Unit::Seconds)
     } else if seconds < 10 * MINUTE {
         two(seconds, m, s)
@@ -75,7 +92,7 @@ pub fn age(text: &str, now: DateTime<Utc>) -> Option<String> {
 mod tests {
     use chrono::{DateTime, Duration, Utc};
 
-    use super::age;
+    use super::{age, freshness};
 
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-11-11T12:00:00Z")
@@ -130,5 +147,22 @@ mod tests {
         assert_eq!(age("yesterday", now()), None);
         assert_eq!(age("", now()), None);
         assert_eq!(ago(-1), None);
+    }
+
+    #[test]
+    fn freshness_fades_over_a_day() {
+        let fresh = |seconds| {
+            let time = now() - Duration::seconds(seconds);
+            freshness(&time.to_rfc3339(), now()).unwrap()
+        };
+        assert_eq!(fresh(0), 1.);
+        assert_eq!(fresh(60), 1.);
+        assert_eq!(fresh(86_400), 0.);
+        assert_eq!(fresh(8_640_000), 0.);
+        let steps = [60, 300, 1_800, 7_200, 28_800, 86_400].map(fresh);
+        assert!(
+            steps.windows(2).all(|pair| pair[0] - pair[1] > 0.1),
+            "{steps:?}"
+        );
     }
 }

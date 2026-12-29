@@ -165,6 +165,7 @@ impl DeclarativeView {
             Some(FieldState::Toggle(value)) => {
                 let value = *value;
                 Button::new(element_id.clone())
+                    .cursor_pointer()
                     .label(
                         if value {
                             t!("declarative.on")
@@ -185,6 +186,7 @@ impl DeclarativeView {
                 let buttons = options.iter().map(|option| {
                     let (key, chosen) = (key.clone(), option.clone());
                     Button::new(format!("{element_id}-{option}"))
+                        .cursor_pointer()
                         .label(option.clone())
                         .when(option == value, |this| this.icon(IconName::Check))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -275,6 +277,7 @@ impl DeclarativeView {
                     .children(rows)
                     .child(
                         Button::new(format!("submit-{id}"))
+                            .cursor_pointer()
                             .label(submit_label.clone())
                             .on_click(cx.listener(move |this, _, _, cx| this.submit(&form, cx))),
                     )

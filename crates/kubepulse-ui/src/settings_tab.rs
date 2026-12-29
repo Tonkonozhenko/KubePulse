@@ -65,6 +65,7 @@ fn picker<T: Clone + PartialEq + 'static>(
         .map(|(_, label)| label.clone())
         .unwrap_or_default();
     Button::new(id)
+        .cursor_pointer()
         .label(label)
         .dropdown_caret(true)
         .outline()
@@ -139,6 +140,7 @@ fn about_group() -> SettingGroup {
             t!("about.heading", version = env!("CARGO_PKG_VERSION")).to_string(),
             SettingField::render(|_, _, _| {
                 Button::new("open-about")
+                    .cursor_pointer()
                     .icon(IconName::Info)
                     .label(t!("settings.view_license").to_string())
                     .outline()
@@ -232,6 +234,7 @@ impl SettingsTab {
                 SettingField::render(move |_, _, _| {
                     let folder = folder.clone();
                     Button::new("open-themes-folder")
+                        .cursor_pointer()
                         .icon(IconName::FolderOpen)
                         .label(t!("settings.open_folder").to_string())
                         .outline()
@@ -284,6 +287,7 @@ impl SettingsTab {
                     t!("settings.restart_to_apply").to_string(),
                     SettingField::render(|_, _, _| {
                         Button::new("language-restart")
+                            .cursor_pointer()
                             .icon(IconName::RotateCw)
                             .label(t!("settings.restart_now").to_string())
                             .outline()
@@ -332,6 +336,7 @@ impl dock::Panel for SettingsTab {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("settings-tab-title")
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2()

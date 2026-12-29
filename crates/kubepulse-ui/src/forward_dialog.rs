@@ -9,6 +9,7 @@ use gpui_kit::{
         dialog::Dialog,
         input::{Input, InputEvent, InputState},
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use kubepulse_cluster::{ForwardKind, ForwardRequest, ObjectTarget};
@@ -279,6 +280,7 @@ impl ForwardDialog {
             .map(|&port| {
                 let view = view.clone();
                 Button::new(("forward-suggested", port as usize))
+                    .cursor_pointer()
                     .label(port.to_string())
                     .xsmall()
                     .outline()
@@ -297,6 +299,7 @@ impl ForwardDialog {
             .primary()
             .label(t!("forward.start").to_string())
             .disabled(!valid)
+            .when(valid, |this| this.cursor_pointer())
             .on_click(move |_, window, cx| {
                 let _ = start_view.update(cx, |this, cx| this.start(window, cx));
             });
@@ -339,6 +342,7 @@ impl ForwardDialog {
                     .gap_2()
                     .child(
                         Button::new("forward-cancel")
+                            .cursor_pointer()
                             .label(t!("common.cancel").to_string())
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

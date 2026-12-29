@@ -266,6 +266,7 @@ impl KindSidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         Button::new(id)
+            .cursor_pointer()
             .icon(icon)
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).connect(&context)))

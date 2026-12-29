@@ -222,6 +222,7 @@ impl ClusterTab {
                 DetailEvent::Shell(target) => this.open_shell(target.clone(), cx),
                 DetailEvent::Forward(target) => this.open_forward(target.clone(), window, cx),
                 DetailEvent::Edit(target) => this.open_editor(target.clone(), cx),
+                DetailEvent::FilterLabel(selector) => this.filter_by_label(selector, window, cx),
                 DetailEvent::Confirm(operation, target) => {
                     this.confirm(*operation, vec![target.clone()], window, cx);
                 }
@@ -253,6 +254,12 @@ impl ClusterTab {
         let key = self.key.clone();
         self.shell
             .update(cx, |shell, cx| shell.open_editor(key, target, cx));
+    }
+
+    fn filter_by_label(&mut self, selector: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browser) = &self.browser {
+            browser.update(cx, |browser, cx| browser.show_labels(selector, window, cx));
+        }
     }
 
     fn close_detail(&mut self, cx: &mut Context<Self>) {
@@ -349,6 +356,7 @@ impl dock::Panel for ClusterTab {
         });
         div()
             .id(SharedString::from(format!("tab-title-{}", cx.entity_id())))
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2()

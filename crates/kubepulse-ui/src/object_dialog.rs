@@ -407,6 +407,7 @@ impl ObjectDialog {
         let confirm = ((!needs_name || self.name_matches) && !self.running).then(|| {
             let view = view.clone();
             Button::new("object-confirm")
+                .cursor_pointer()
                 .icon(self.operation.icon())
                 .label(self.operation.label())
                 .on_click(move |_, window, cx| {
@@ -468,6 +469,7 @@ impl ObjectDialog {
                     .gap_2()
                     .child(
                         Button::new("object-cancel")
+                            .cursor_pointer()
                             .label(t!("common.cancel").to_string())
                             .on_click(move |_, window, cx| {
                                 let _ = cancel_view.update(cx, |this, cx| this.cancel(window, cx));

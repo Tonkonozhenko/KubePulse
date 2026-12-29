@@ -679,6 +679,7 @@ impl ManifestTab {
                         .icon(IconName::Eye)
                         .label(t!("manifest.review").to_string())
                         .disabled(!self.can_review(cx))
+                        .when(self.can_review(cx), |this| this.cursor_pointer())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_review(window, cx);
                         })),
@@ -697,13 +698,16 @@ impl ManifestTab {
         } else {
             ("review-apply", t!("manifest.apply"), IconName::Check)
         };
+        let blocked = review.applying || (needs_name && !name_matches);
         let confirm = Button::new(id)
             .icon(icon)
             .label(label.to_string())
-            .disabled(review.applying || (needs_name && !name_matches))
+            .disabled(blocked)
+            .when(!blocked, |this| this.cursor_pointer())
             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx)));
         let back = (!delete).then(|| {
             Button::new("review-back")
+                .cursor_pointer()
                 .label(t!("manifest.back").to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.back_to_editing(cx)))
         });
@@ -752,11 +756,13 @@ impl ManifestTab {
                     .gap_2()
                     .child(
                         Button::new("conflict-back")
+                            .cursor_pointer()
                             .label(t!("manifest.back").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.back_to_editing(cx))),
                     )
                     .child(
                         Button::new("conflict-reapply")
+                            .cursor_pointer()
                             .icon(IconName::RotateCw)
                             .label(t!("manifest.reapply").to_string())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -779,6 +785,7 @@ impl ManifestTab {
                 .child(t!("manifest.reveal_prompt").to_string())
                 .child(
                     Button::new("manifest-reveal")
+                        .cursor_pointer()
                         .icon(IconName::Eye)
                         .label(t!("detail.reveal").to_string())
                         .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
@@ -846,6 +853,7 @@ impl dock::Panel for ManifestTab {
         let unapplied = self.has_unapplied_changes(cx);
         div()
             .id(SharedString::from(format!("tab-title-{}", cx.entity_id())))
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2()

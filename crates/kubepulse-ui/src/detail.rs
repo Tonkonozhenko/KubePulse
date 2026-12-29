@@ -48,6 +48,8 @@ pub enum DetailEvent {
     Logs(ObjectTarget),
     Shell(ObjectTarget),
     Forward(ObjectTarget),
+    /// Shows only the objects a label selector matches.
+    FilterLabel(String),
     /// Asks before deleting, restarting, or running the object.
     Confirm(Operation, ObjectTarget),
     Close,
@@ -463,6 +465,7 @@ impl DetailView {
                     )
                     .child(
                         Button::new(format!("reveal-{key}"))
+                            .cursor_pointer()
                             .icon(if shown {
                                 IconName::EyeOff
                             } else {
@@ -498,6 +501,7 @@ impl DetailView {
 impl DetailView {
     fn render_header(&self, loaded: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let close = Button::new("close-detail")
+            .cursor_pointer()
             .icon(IconName::X)
             .ghost()
             .xsmall()
@@ -523,6 +527,7 @@ impl DetailView {
             .child(close);
         let logs = (loaded && is_pod(&self.target.kind)).then(|| {
             Button::new("view-logs")
+                .cursor_pointer()
                 .icon(IconName::Logs)
                 .small()
                 .label(t!("detail.logs").to_string())
@@ -532,6 +537,7 @@ impl DetailView {
         });
         let shell = (loaded && is_pod(&self.target.kind)).then(|| {
             Button::new("open-shell")
+                .cursor_pointer()
                 .icon(IconName::SquareTerminal)
                 .small()
                 .label(t!("detail.shell").to_string())
@@ -542,6 +548,7 @@ impl DetailView {
         let forwardable = is_pod(&self.target.kind) || is_service(&self.target.kind);
         let forward = (loaded && forwardable).then(|| {
             Button::new("open-forward")
+                .cursor_pointer()
                 .icon(IconName::ArrowRightLeft)
                 .small()
                 .label(t!("forward.action").to_string())
@@ -557,6 +564,7 @@ impl DetailView {
                     _ => "restart-object",
                 };
                 Button::new(id)
+                    .cursor_pointer()
                     .icon(operation.icon())
                     .small()
                     .label(operation.label())
@@ -575,6 +583,7 @@ impl DetailView {
                 .children(operation)
                 .child(
                     Button::new("edit-object")
+                        .cursor_pointer()
                         .icon(IconName::Pencil)
                         .small()
                         .label(t!("detail.edit").to_string())
@@ -584,6 +593,7 @@ impl DetailView {
                 )
                 .child(
                     Button::new("delete-object")
+                        .cursor_pointer()
                         .icon(IconName::Trash)
                         .small()
                         .label(t!("detail.delete").to_string())
@@ -623,14 +633,38 @@ impl DetailView {
         )
     }
 
-    fn render_labels(&self, object: &Value, muted: Hsla) -> Option<impl IntoElement + use<>> {
+    fn render_labels(
+        &self,
+        object: &Value,
+        muted: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let labels = object["metadata"]["labels"]
             .as_object()
             .filter(|labels| !labels.is_empty())?;
-        let tags = labels.iter().map(|(key, value)| {
-            let value = value.as_str().unwrap_or_default();
-            Tag::secondary().small().child(format!("{key}={value}"))
-        });
+        let tags: Vec<_> = labels
+            .iter()
+            .map(|(key, value)| {
+                let label = format!("{key}={}", value.as_str().unwrap_or_default());
+                div()
+                    .flex()
+                    .items_center()
+                    .max_w_full()
+                    .child(Tag::secondary().small().min_w_0().child(label.clone()))
+                    .child(
+                        Button::new(format!("filter-label-{key}"))
+                            .cursor_pointer()
+                            .icon(IconName::Funnel)
+                            .ghost()
+                            .xsmall()
+                            .flex_none()
+                            .tooltip(t!("detail.filter_label").to_string())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(DetailEvent::FilterLabel(label.clone()));
+                            })),
+                    )
+            })
+            .collect();
         Some(
             section("detail-labels", t!("detail.labels").to_string(), muted)
                 .child(div().flex().flex_wrap().gap_1().children(tags))
@@ -706,6 +740,7 @@ impl DetailView {
                 .open(open)
                 .child(
                     Button::new("toggle-annotations")
+                        .cursor_pointer()
                         .icon(if open {
                             IconName::ChevronDown
                         } else {
@@ -879,6 +914,7 @@ impl Render for DetailView {
             .into_iter()
             .map(|owner| match owner.target {
                 Some(target) => Button::new(format!("owner-{}", owner.name))
+                    .cursor_pointer()
                     .label(format!("{} {}", owner.kind, owner.name))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(DetailEvent::OpenOwner(target.clone()));
@@ -896,6 +932,7 @@ impl Render for DetailView {
             .map(|(extension, tab)| {
                 let (extension, id) = (extension.clone(), tab.id.clone());
                 Button::new(format!("detail-tab-{}", tab.id))
+                    .cursor_pointer()
                     .label(tab.title.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_tab(extension.clone(), id.clone(), window, cx);
@@ -913,7 +950,7 @@ impl Render for DetailView {
             .gap_3()
             .child(div().id("detail-summary").child(list).test_support())
             .children(self.render_containers(muted))
-            .children(self.render_labels(&object, muted))
+            .children(self.render_labels(&object, muted, cx))
             .children(self.render_conditions(&object, muted))
             .children(self.render_annotations(&object, muted, cx))
             .children((!owner_rows.is_empty()).then(|| {

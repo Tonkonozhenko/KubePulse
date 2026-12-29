@@ -21,11 +21,15 @@ The system SHALL discover resource kinds from the cluster's API and offer a view
 - **THEN** its kind appears in the navigation without reconnecting
 
 ### Requirement: Namespace scoping
-The system SHALL let the user view namespaced resources across all namespaces or restricted to a selected set of namespaces, chosen from a searchable multiselect on the table of every namespaced kind.
+The system SHALL let the user view namespaced resources across all namespaces or restricted to a selected set of namespaces, chosen from a searchable multiselect on the table of every namespaced kind. Each row of a namespaced table SHALL also offer a button beside its namespace that restricts the selection to that namespace alone.
 
 #### Scenario: Select namespaces
 - **WHEN** the user selects two namespaces
 - **THEN** the table shows only objects from those namespaces
+
+#### Scenario: Filter by the namespace of a row
+- **WHEN** the user presses the filter button beside a namespace in a row
+- **THEN** that namespace becomes the only one selected, and the object in that row does not open
 
 #### Scenario: Default selection
 - **WHEN** the user has selected no namespaces on a cluster
@@ -382,11 +386,15 @@ The detail panel SHALL show the object's kind, name, status, and actions at its 
 - **THEN** a scrollbar shows, every section keeps its full height, and the user can scroll to the last one
 
 ### Requirement: Labels are shown as tags
-The detail panel SHALL show each label as its own wrapping tag holding the full key and value.
+The detail panel SHALL show each label as its own wrapping tag holding the full key and value. A button beside each tag SHALL replace the label selector of the table with that label, in the selector input too, and keep the panel open.
 
 #### Scenario: Many labels
 - **WHEN** an object has more labels than fit on one line
 - **THEN** the tags wrap onto further lines, and none is cut off
+
+#### Scenario: Filter by a label
+- **WHEN** the user presses the filter button beside a label
+- **THEN** the label selector reads that label, and the table shows only objects that have it
 
 ### Requirement: Conditions show their health
 The detail panel SHALL show each condition as a compact tag reading its type and status, colored by whether that status is healthy for that type, and wrapping like labels. For types that describe a problem, True SHALL be unhealthy and False healthy. Each condition's reason and message SHALL be shown in one compact line under the tags, only for conditions that have them, and in the tag's tooltip.
@@ -459,6 +467,17 @@ A table cell in a timestamp column SHALL show the time elapsed since its value, 
 #### Scenario: Not a time
 - **WHEN** a timestamp column holds a value that is not a valid time, or a time in the future
 - **THEN** the cell shows the value exactly as received
+
+### Requirement: New objects stand out by color
+On tables of every kind, the age in the Created column SHALL be colored by how new the object is. It SHALL show in the theme's info color up to one minute, then fade gradually to the normal text color, which it reaches at one day. The color SHALL stay current as time passes, whatever the table's sort is.
+
+#### Scenario: New and old objects
+- **WHEN** a table shows an object created seconds ago and another created days ago
+- **THEN** the first one's age shows in the info color, and the other's in the normal text color
+
+#### Scenario: Color fades
+- **WHEN** an object created an hour ago is on screen
+- **THEN** its age shows in a color between the two
 
 ### Requirement: Timestamp columns sort by age
 Sorting a timestamp column ascending SHALL put the youngest object first, so that the ages shown increase down the table.

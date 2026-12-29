@@ -216,6 +216,7 @@ impl ForwardsTab {
         let failed = matches!(entry.state, ForwardState::Failed(_));
         let restart = failed.then(|| {
             Button::new(("forward-restart", id as usize))
+                .cursor_pointer()
                 .icon(IconName::RotateCcw)
                 .small()
                 .label(t!("forward.restart").to_string())
@@ -275,6 +276,7 @@ impl ForwardsTab {
             .children(restart)
             .child(
                 Button::new(("forward-stop", id as usize))
+                    .cursor_pointer()
                     .icon(IconName::Square)
                     .small()
                     .label(t!("forward.stop").to_string())
@@ -321,6 +323,7 @@ impl dock::Panel for ForwardsTab {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("forwards-tab-title")
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2()

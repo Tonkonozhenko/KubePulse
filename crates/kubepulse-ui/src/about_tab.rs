@@ -92,6 +92,7 @@ impl AboutTab {
         cx: &mut Context<Self>,
     ) -> Button {
         Button::new(id)
+            .cursor_pointer()
             .label(label)
             .small()
             .selected(self.shown == document)
@@ -198,6 +199,7 @@ impl dock::Panel for AboutTab {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("about-tab-title")
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2()

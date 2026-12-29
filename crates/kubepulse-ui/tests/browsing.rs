@@ -8,9 +8,9 @@ use std::{
 
 use chrono::{SecondsFormat, TimeDelta, Utc};
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, Modifiers, Pixels, SharedString, TestAppContext,
+    AppContext as _, ElementId, Entity, Hsla, Modifiers, Pixels, SharedString, TestAppContext,
     VisualTestContext, WindowOptions,
-    component::{WindowExt as _, table::TableDelegate as _},
+    component::{ActiveTheme as _, Colorize as _, WindowExt as _, table::TableDelegate as _},
     px,
     test::TestWindowExt as _,
 };
@@ -1295,6 +1295,26 @@ impl Harness<'_> {
             picker.read(cx).query(cx).to_string()
         })
     }
+}
+
+#[gpui_kit::test]
+fn the_filter_button_in_a_row_selects_only_its_namespace(cx: &mut TestAppContext) {
+    let (mut harness, _) = namespaced_cluster(cx);
+    let browser = harness.browser();
+    let row = harness
+        .row_names(&browser)
+        .iter()
+        .position(|name| name == "web")
+        .unwrap();
+
+    harness.click_at(("row-filter-namespace", row));
+
+    harness.wait_for_names(&browser, &["web"]);
+    assert_eq!(harness.picker_values(), ["prod"]);
+    let selected = harness
+        .cx
+        .update(|_, cx| browser.read(cx).selected().cloned());
+    assert_eq!(selected, None, "the click does not open the object");
 }
 
 #[gpui_kit::test]
@@ -2605,6 +2625,36 @@ fn labels_conditions_and_events_have_their_sections(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_filter_button_beside_a_label_filters_the_table_by_it(cx: &mut TestAppContext) {
+    let pods = ["api", "web"].map(|app| RawObject {
+        labels: [("app", app), ("tier", "front")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .into(),
+        ..raw(app, Some("shop"), json!({}))
+    });
+    let source = Arc::new(ScriptedSource::default().with("Pod", pods.to_vec()));
+    let services = Arc::new(FakeServices::new(
+        source as Arc<dyn WatchSource>,
+        ContributionSet::default(),
+    ));
+    services.add_object(&pod_kind(), Some("shop"), detailed_pod());
+    let mut harness = harness(cx, services, vec![pod_kind()], false);
+    harness.open_kind(&pod_kind());
+    harness.wait_for_rows(2);
+    harness.update_browser(|browser, cx| browser.set_labels("tier=front", cx));
+    harness.open_object(target(pod_kind(), Some("shop"), "web"));
+
+    harness.click("filter-label-app".into());
+
+    let browser = harness.browser();
+    harness.wait_for_names(&browser, &["web"]);
+    let selector = harness
+        .cx
+        .update(|_, cx| browser.read(cx).label_selector(cx).to_string());
+    assert_eq!(selector, "app=web");
+    assert!(harness.detail().is_some(), "the panel stays open");
+}
+#[gpui_kit::test]
 fn conditions_are_tags_and_only_those_with_a_reason_add_a_line(cx: &mut TestAppContext) {
     let mut harness = detailed(cx, detailed_pod(), pod_kind());
     let detail = harness.detail().unwrap();
@@ -3183,13 +3233,18 @@ fn the_first_rows_fit_each_column_up_to_its_cap(cx: &mut TestAppContext) {
     harness.wait_for_rows(2);
 
     let widths = widths(&mut harness);
+    let rem = harness.cx.update(|window, _| f32::from(window.rem_size()));
     for (col_ix, status, min) in [
         (NAMESPACE, false, 80.),
         (STATUS, true, 80.),
         (IP, false, 60.),
         (CREATED, false, 60.),
     ] {
-        let needed = needed(&mut harness, col_ix, status);
+        let mut needed = needed(&mut harness, col_ix, status);
+        if col_ix == NAMESPACE {
+            // The filter button and the gap before it.
+            needed += px(rem * (1.25 + 0.25));
+        }
         let fitted = needed.max(px(min));
         assert!(
             widths[col_ix] >= needed && widths[col_ix] <= fitted + px(1.),
@@ -3201,10 +3256,9 @@ fn the_first_rows_fit_each_column_up_to_its_cap(cx: &mut TestAppContext) {
     assert_eq!(widths[NAME], px(480.));
     assert_eq!(widths[NODE], px(320.));
     // The checkbox keeps its width, and the actions column holds exactly five
-    // 1.25 rem buttons and four 0.25 rem gaps.
+    // 1.25 rem buttons and five 0.25 rem gaps.
     assert_eq!(widths[0], px(40.));
-    let rem = harness.cx.update(|window, _| f32::from(window.rem_size()));
-    assert_eq!(widths[ACTIONS], px(rem * (5. * 1.25 + 4. * 0.25)));
+    assert_eq!(widths[ACTIONS], px(rem * (5. * 1.25 + 5. * 0.25)));
 }
 
 #[gpui_kit::test]
@@ -3373,6 +3427,48 @@ fn a_created_cell_shows_its_age_and_keeps_the_exact_value(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_created_cell_fades_to_the_text_color_on_any_kind(cx: &mut TestAppContext) {
+    let deployment = |name: &str, elapsed| {
+        let created = created_ago(elapsed);
+        raw(
+            name,
+            Some("shop"),
+            json!({"metadata": {"creationTimestamp": created}}),
+        )
+    };
+    let deployments = vec![
+        deployment("new", TimeDelta::seconds(5)),
+        deployment("recent", TimeDelta::hours(1)),
+        deployment("old", TimeDelta::days(3)),
+    ];
+    let source = Arc::new(ScriptedSource::default().with("Deployment", deployments));
+    let services = Arc::new(FakeServices::new(
+        source as Arc<dyn WatchSource>,
+        ContributionSet::default(),
+    ));
+    let mut harness = harness(cx, services, vec![deployment_kind()], false);
+    harness.show(&deployment_kind());
+    harness.wait_for_rows(3);
+    let rows = ["new", "recent", "old"].map(|name| row_named(&mut harness, name));
+
+    let browser = harness.browser();
+    let created = NAMESPACE + 1;
+    let (colors, theme) = harness.cx.update(|_, cx| {
+        let delegate = browser.read(cx).table().read(cx).delegate();
+        let colors = rows.map(|row| {
+            delegate
+                .created_color(row, created, Utc::now(), cx)
+                .unwrap()
+        });
+        (colors, (cx.theme().info, cx.theme().foreground))
+    });
+
+    let hex = |color: Hsla| color.to_hex();
+    assert_eq!(hex(colors[0]), hex(theme.0));
+    assert_eq!(hex(colors[2]), hex(theme.1));
+    assert!(![hex(theme.0), hex(theme.1)].contains(&hex(colors[1])));
+}
+#[gpui_kit::test]
 fn ages_are_redrawn_every_second_with_no_change_from_the_cluster(cx: &mut TestAppContext) {
     let pods = vec![aged_pod("young", &created_ago(TimeDelta::seconds(5)))];
     let (mut harness, _) = sized(cx, pods);
@@ -3427,7 +3523,7 @@ fn sorting_by_created_ascending_puts_the_youngest_first(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_actions_column_is_exactly_as_wide_as_its_buttons(cx: &mut TestAppContext) {
+fn the_actions_column_holds_its_buttons_after_a_small_gap(cx: &mut TestAppContext) {
     let (mut harness, _) = sized(cx, sized_pods());
     harness.wait_for_rows(2);
 
@@ -3442,7 +3538,11 @@ fn the_actions_column_is_exactly_as_wide_as_its_buttons(cx: &mut TestAppContext)
     let delete = bounds(("row-delete", 0usize).into(), &mut harness);
 
     let (before, after) = (logs.left() - column.left(), column.right() - delete.right());
-    assert!(before.abs() <= px(1.), "{before:?} before the first button");
+    let gap = harness.cx.update(|window, _| window.rem_size() * 0.25);
+    assert!(
+        (before - gap).abs() <= px(1.),
+        "{before:?} before the first button"
+    );
     assert!(after.abs() <= px(1.), "{after:?} after the last button");
 }
 

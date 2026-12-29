@@ -774,6 +774,7 @@ impl TerminalTab {
                         .small()
                         .selected(self.selected.as_ref() == Some(&name))
                         .disabled(!container.running)
+                        .when(container.running, |this| this.cursor_pointer())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_container(name.clone(), window, cx);
                         }))
@@ -839,6 +840,7 @@ impl TerminalTab {
             };
             notes.push(
                 Button::new(id)
+                    .cursor_pointer()
                     .icon(IconName::RotateCw)
                     .label(label.to_string())
                     .small()
@@ -861,6 +863,7 @@ impl TerminalTab {
             )
             .child(
                 Button::new("terminal-run")
+                    .cursor_pointer()
                     .icon(IconName::Play)
                     .label(t!("shell.run").to_string())
                     .small()
@@ -916,6 +919,7 @@ impl dock::Panel for TerminalTab {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = div()
             .id(SharedString::from(format!("tab-title-{}", cx.entity_id())))
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2();

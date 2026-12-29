@@ -83,6 +83,7 @@ impl Render for ClusterSettingsForm {
             .child(div().flex().gap_1().children(swatches))
             .child(
                 Button::new("toggle-protected")
+                    .cursor_pointer()
                     .icon(if protected {
                         IconName::ShieldOff
                     } else {

@@ -325,6 +325,7 @@ pub fn close_button(id: EntityId, shell: Entity<ShellState>) -> impl IntoElement
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             Button::new(SharedString::from(format!("tab-close-{id}")))
+                .cursor_pointer()
                 .icon(IconName::X)
                 .ghost()
                 .xsmall()

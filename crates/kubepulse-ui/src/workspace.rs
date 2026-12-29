@@ -471,11 +471,13 @@ impl Workspace {
                         .gap_2()
                         .child(
                             Button::new("discard-cancel")
+                                .cursor_pointer()
                                 .label(t!("manifest.keep_editing").to_string())
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("discard-confirm")
+                                .cursor_pointer()
                                 .label(t!("manifest.discard").to_string())
                                 .on_click(move |_, window, cx| {
                                     let editor = editor.clone();

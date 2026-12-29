@@ -12,7 +12,7 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, IndexPath, Sizable as _, Size,
+        ActiveTheme as _, Colorize as _, Icon, IndexPath, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         combobox::{Combobox, ComboboxEvent, ComboboxState},
@@ -38,7 +38,7 @@ use rust_i18n::t;
 use tokio::sync::watch;
 
 use crate::{
-    age::age,
+    age::{age, freshness},
     cluster_model::{ClusterModel, ClusterModelEvent},
     columns::{
         ComputedColumn, KindColumns, is_cronjob, is_pod, is_restartable, is_service,
@@ -59,7 +59,7 @@ const PENDING_CELL: &str = "…";
 const SELECT_COLUMN: usize = 0;
 const NAME_COLUMN: usize = 1;
 const SELECT_WIDTH: f32 = 40.;
-/// The actions column's xsmall icon buttons, and the gap between them.
+/// The xsmall icon buttons in rows, and the gap beside them.
 const ACTION_BUTTON_REMS: f32 = 1.25;
 const ACTION_GAP_REMS: f32 = 0.25;
 
@@ -292,15 +292,19 @@ fn control_column(key: &'static str, width: f32) -> Column {
         .selectable(false)
 }
 
-/// Exactly the buttons of `actions` actions and the gaps between them.
+/// Exactly the buttons of `actions` actions, each with a gap before it.
 fn actions_width(actions: usize, rem: Pixels) -> f32 {
     let buttons = actions as f32 * ACTION_BUTTON_REMS;
-    let gaps = actions.saturating_sub(1) as f32 * ACTION_GAP_REMS;
+    let gaps = actions as f32 * ACTION_GAP_REMS;
     f32::from(rem) * (buttons + gaps)
 }
 
 fn display_only_checkbox(id: impl Into<ElementId>, checked: bool) -> Checkbox {
-    Checkbox::new(id).checked(checked).tab_stop(false)
+    Checkbox::new(id)
+        .cursor_pointer()
+        .checked(checked)
+        .tab_stop(false)
+        .cursor_pointer()
 }
 
 /// A containers cell as drawn: the squares, the gaps, and the hidden count.
@@ -433,6 +437,28 @@ impl RowsDelegate {
         self.roles.get(col_ix) == Some(&ColumnRole::Timestamp)
     }
 
+    /// Every kind has the Created column, after its other declared ones.
+    fn is_created_column(&self, col_ix: usize) -> bool {
+        col_ix + 1 == self.leading_columns() + self.columns.declared.len()
+    }
+
+    /// The color of a Created cell, which fades to the plain text color as the
+    /// object ages, or `None` for any other cell.
+    pub fn created_color(
+        &self,
+        row_ix: usize,
+        col_ix: usize,
+        now: DateTime<Utc>,
+        cx: &App,
+    ) -> Option<Hsla> {
+        if !self.is_created_column(col_ix) {
+            return None;
+        }
+        let fresh = freshness(&self.cell_text(row_ix, col_ix, cx), now)?;
+        let theme = cx.theme();
+        Some(theme.info.mix_oklab(theme.foreground, fresh))
+    }
+
     fn cell(&self, row_ix: usize, col_ix: usize) -> Option<&Cell> {
         let index = col_ix.checked_sub(self.leading_columns())?;
         self.rows.get(row_ix)?.cells.get(index)
@@ -562,12 +588,14 @@ impl RowsDelegate {
             .size_full()
             .flex()
             .items_center()
+            .pl_1()
             .gap_1()
             .children(row.into_iter().flat_map(|row| {
                 let browser = browser.clone();
                 self.actions.iter().map(move |&action| {
                     let (browser, row) = (browser.clone(), row.clone());
                     Button::new((action.button_id(), row_ix))
+                        .cursor_pointer()
                         .icon(action.icon())
                         .ghost()
                         .xsmall()
@@ -581,6 +609,47 @@ impl RowsDelegate {
                         })
                 })
             }))
+    }
+
+    fn render_namespace(&self, row_ix: usize) -> AnyElement {
+        let Some(namespace) = self
+            .rows
+            .get(row_ix)
+            .and_then(|row| row.namespace.as_deref())
+            .map(str::to_owned)
+        else {
+            return div().into_any_element();
+        };
+        let browser = self.browser.clone();
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(namespace.clone()),
+            )
+            .child(
+                Button::new(("row-filter-namespace", row_ix))
+                    .cursor_pointer()
+                    .icon(IconName::Funnel)
+                    .ghost()
+                    .xsmall()
+                    .flex_none()
+                    .tab_stop(false)
+                    .tooltip(t!("browser.filter_namespace").to_string())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = browser.update(cx, |browser, cx| {
+                            browser.set_namespaces([namespace.clone()].into(), cx);
+                        });
+                    }),
+            )
+            .into_any_element()
     }
 
     /// The column's longest values by characters. A proportional font draws
@@ -608,9 +677,14 @@ impl RowsDelegate {
             return self.containers_width(col_ix, window, cx).max(header);
         }
         let status = self.is_status_column(col_ix);
+        let button = if self.roles[col_ix] == ColumnRole::Namespace {
+            window.rem_size() * (ACTION_GAP_REMS + ACTION_BUTTON_REMS)
+        } else {
+            px(0.)
+        };
         self.longest_values(col_ix, cx)
             .iter()
-            .map(|text| value_width(text, status, window, cx))
+            .map(|text| value_width(text, status, window, cx) + button)
             .fold(header, Pixels::max)
     }
 
@@ -724,6 +798,7 @@ impl TableDelegate for RowsDelegate {
         let browser = self.browser.clone();
         div()
             .id("select-all")
+            .cursor_pointer()
             .size_full()
             .flex()
             .items_center()
@@ -738,6 +813,15 @@ impl TableDelegate for RowsDelegate {
             .into_any_element()
     }
 
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        div().id(("row", row_ix)).cursor_pointer()
+    }
+
     fn render_td(
         &mut self,
         row_ix: usize,
@@ -750,6 +834,7 @@ impl TableDelegate for RowsDelegate {
             index if index == self.actions_column() => {
                 self.render_row_actions(row_ix).into_any_element()
             }
+            _ if self.roles[col_ix] == ColumnRole::Namespace => self.render_namespace(row_ix),
             _ => {
                 match self.cell(row_ix, col_ix) {
                     Some(Cell::Containers(containers)) => {
@@ -765,12 +850,17 @@ impl TableDelegate for RowsDelegate {
                     _ => {}
                 }
                 let text = self.cell_text(row_ix, col_ix, cx);
+                let now = Utc::now();
                 if self.is_timestamp_column(col_ix)
-                    && let Some(age) = age(&text, Utc::now())
+                    && let Some(age) = age(&text, now)
                 {
                     let exact: SharedString = text.into();
                     div()
                         .id(SharedString::from(format!("age-{row_ix}:{col_ix}")))
+                        .when_some(
+                            self.created_color(row_ix, col_ix, now, cx),
+                            |this, color| this.text_color(color),
+                        )
                         .w_full()
                         .overflow_hidden()
                         .text_ellipsis()
@@ -1082,6 +1172,11 @@ impl ResourceBrowser {
         self.selected.as_ref()
     }
 
+    /// The text of the label selector input.
+    pub fn label_selector(&self, cx: &App) -> SharedString {
+        self.labels.read(cx).value()
+    }
+
     pub fn label_error(&self) -> Option<&str> {
         self.label_error.as_deref()
     }
@@ -1252,6 +1347,13 @@ impl ResourceBrowser {
             }
         }
         self.apply_query(cx);
+    }
+
+    /// Replaces the label selector, in its input too.
+    pub fn show_labels(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.labels
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        self.set_labels(text, cx);
     }
 
     /// Selects namespaces for the whole cluster. This table follows the change
@@ -1634,6 +1736,7 @@ impl Render for ResourceBrowser {
                     )
                     .children(self.namespaces.as_ref().map(|picker| {
                         let picker = Combobox::new(picker)
+                            .cursor_pointer()
                             .placeholder(t!("browser.all_namespaces").to_string())
                             .search_placeholder(t!("browser.search_namespaces").to_string())
                             .cleanable(true)
@@ -1688,6 +1791,7 @@ impl Render for ResourceBrowser {
                                 _ => ("restart-checked", t!("browser.restart_checked")),
                             };
                             Button::new(id)
+                                .cursor_pointer()
                                 .icon(operation.icon())
                                 .xsmall()
                                 .label(label.to_string())
@@ -1700,6 +1804,7 @@ impl Render for ResourceBrowser {
                         }))
                         .child(
                             Button::new("delete-checked")
+                                .cursor_pointer()
                                 .icon(IconName::Trash)
                                 .xsmall()
                                 .label(t!("browser.delete_checked").to_string())
@@ -1712,6 +1817,7 @@ impl Render for ResourceBrowser {
                         )
                         .child(
                             Button::new("clear-checked")
+                                .cursor_pointer()
                                 .ghost()
                                 .xsmall()
                                 .label(t!("browser.clear_checked").to_string())

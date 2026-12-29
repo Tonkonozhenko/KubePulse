@@ -862,6 +862,7 @@ impl LogTab {
                         }
                     };
                     Button::new(SharedString::from(format!("log-container-{name}")))
+                        .cursor_pointer()
                         .label(label)
                         .small()
                         .selected(self.selected.as_ref() == Some(&name))
@@ -883,6 +884,7 @@ impl LogTab {
             .w_full()
             .child(
                 Checkbox::new("log-timestamps")
+                    .cursor_pointer()
                     .label(t!("log.timestamps").to_string())
                     .small()
                     .checked(self.show_times)
@@ -894,6 +896,7 @@ impl LogTab {
             )
             .child(
                 Checkbox::new("log-wrap")
+                    .cursor_pointer()
                     .label(t!("log.wrap").to_string())
                     .small()
                     .checked(self.wrapped.is_some())
@@ -903,6 +906,7 @@ impl LogTab {
             )
             .child(
                 Checkbox::new("log-follow")
+                    .cursor_pointer()
                     .label(t!("log.follow").to_string())
                     .small()
                     .checked(self.following)
@@ -921,6 +925,7 @@ impl LogTab {
             .when(self.selected.is_some(), |this| {
                 this.child(
                     Checkbox::new("log-previous")
+                        .cursor_pointer()
                         .label(t!("log.previous").to_string())
                         .small()
                         .checked(self.previous)
@@ -944,6 +949,7 @@ impl LogTab {
                 )
                 .child(
                     Button::new("log-match-previous")
+                        .cursor_pointer()
                         .icon(IconName::ChevronUp)
                         .small()
                         .tooltip(t!("log.previous_match").to_string())
@@ -951,6 +957,7 @@ impl LogTab {
                 )
                 .child(
                     Button::new("log-match-next")
+                        .cursor_pointer()
                         .icon(IconName::ChevronDown)
                         .small()
                         .tooltip(t!("log.next_match").to_string())
@@ -998,6 +1005,7 @@ impl LogTab {
         if matches!(status.state, LogState::Failed(_)) {
             notes.push(
                 Button::new("log-retry")
+                    .cursor_pointer()
                     .icon(IconName::RotateCw)
                     .label(t!("cluster.retry").to_string())
                     .small()
@@ -1052,6 +1060,7 @@ impl dock::Panel for LogTab {
         let identity = self.model.read(cx).identity(&self.key);
         div()
             .id(SharedString::from(format!("tab-title-{}", cx.entity_id())))
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap_2()
