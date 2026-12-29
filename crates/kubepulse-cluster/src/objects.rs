@@ -1,5 +1,5 @@
 //! Single-object requests: opening, listing, changing, deleting, restarting,
-//! running, and related events.
+//! running, cordoning, and related events.
 
 use k8s_openapi::{
     api::{
@@ -113,12 +113,25 @@ pub struct UpdateAccess {
 const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 /// The annotation that marks a Job as started by hand from its CronJob.
 const INSTANTIATE: &str = "cronjob.kubernetes.io/instantiate";
-const RESTART_ATTEMPTS: usize = 3;
+const UPDATE_ATTEMPTS: usize = 3;
 
 /// Records `time` on the pod template, so the controller rolls out new pods.
 pub fn stamp_restart(object: &mut Value, time: Timestamp) {
     object["spec"]["template"]["metadata"]["annotations"][RESTARTED_AT] =
         time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string().into();
+}
+
+/// Returns whether the node changed.
+fn mark_unschedulable(node: &mut Value, unschedulable: bool) -> bool {
+    if (node["spec"]["unschedulable"] == true) == unschedulable {
+        return false;
+    }
+    if unschedulable {
+        node["spec"]["unschedulable"] = true.into();
+    } else if let Some(spec) = node["spec"].as_object_mut() {
+        spec.remove("unschedulable");
+    }
+    true
 }
 
 /// A Job copied from the CronJob's job template, owned by the CronJob. The
@@ -289,19 +302,44 @@ impl SessionHandle {
         Ok(())
     }
 
-    /// Stamps the restart time on the newest version of the object. Each
-    /// attempt adds only the annotation, so retrying after a conflict never
-    /// overwrites someone else's change.
-    pub async fn restart_object(&self, target: &ObjectTarget) -> Result<(), ObjectError> {
+    /// Edits the newest version of the object, and writes nothing if `edit`
+    /// returns false. Each attempt makes only that edit, so retrying after a
+    /// conflict never overwrites someone else's change.
+    async fn update_object(
+        &self,
+        target: &ObjectTarget,
+        edit: impl Fn(&mut Value) -> bool,
+    ) -> Result<(), ObjectError> {
         let mut attempt = 1;
         loop {
             let mut object = self.get_object(target).await?;
-            stamp_restart(&mut object, Timestamp::now());
+            if !edit(&mut object) {
+                return Ok(());
+            }
             match self.replace_object(target, object, WriteMode::Apply).await {
-                Err(ObjectError::Conflict(_)) if attempt < RESTART_ATTEMPTS => attempt += 1,
+                Err(ObjectError::Conflict(_)) if attempt < UPDATE_ATTEMPTS => attempt += 1,
                 result => return result.map(drop),
             }
         }
+    }
+
+    /// Records the restart time on the object's pod template.
+    pub async fn restart_object(&self, target: &ObjectTarget) -> Result<(), ObjectError> {
+        self.update_object(target, |object| {
+            stamp_restart(object, Timestamp::now());
+            true
+        })
+        .await
+    }
+
+    /// Cordons or uncordons a node.
+    pub async fn set_unschedulable(
+        &self,
+        target: &ObjectTarget,
+        unschedulable: bool,
+    ) -> Result<(), ObjectError> {
+        self.update_object(target, |node| mark_unschedulable(node, unschedulable))
+            .await
     }
 
     /// Creates a Job from the CronJob's template and returns the Job's name.

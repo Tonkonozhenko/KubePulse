@@ -1,8 +1,10 @@
 {
   "Access control": "Access control",
   "Address type": "Address type",
+  "CPU": "CPU",
   "Capacity": "Capacity",
   "Class": "Class",
+  "Cluster": "Cluster",
   "Cluster IP": "Cluster IP",
   "ClusterRoleBindings": "ClusterRoleBindings",
   "ClusterRoles": "ClusterRoles",
@@ -18,11 +20,14 @@
   "Host": "Host",
   "IP": "IP",
   "Ingresses": "Ingresses",
+  "Internal IP": "Internal IP",
   "Jobs": "Jobs",
   "Last run": "Last run",
+  "Memory": "Memory",
   "Network": "Network",
   "NetworkPolicies": "NetworkPolicies",
   "Node": "Node",
+  "Nodes": "Nodes",
   "PersistentVolumeClaims": "PersistentVolumeClaims",
   "PersistentVolumes": "PersistentVolumes",
   "Pods": "Pods",
@@ -46,6 +51,7 @@
   "Suspended": "Suspended",
   "Type": "Type",
   "Updated": "Updated",
+  "Version": "Version",
   "Volume": "Volume",
   "Workloads": "Workloads"
 }

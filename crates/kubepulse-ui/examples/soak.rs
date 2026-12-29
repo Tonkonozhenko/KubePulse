@@ -16,9 +16,9 @@ use std::{
 use gpui_kit::AppContext as _;
 use gpui_kit::WindowOptions;
 use kubepulse_cluster::{
-    ClusterEntry, ConnectionState, EventRecord, ExecRequest, ExecSize, ExecStream, ForwardRequest,
-    LogRequest, LogStream, ObjectError, ObjectTarget, PortForward, ResourceKind, UpdateAccess,
-    WriteMode,
+    ClusterEntry, ConnectionState, DrainOptions, DrainStream, EventRecord, ExecRequest, ExecSize,
+    ExecStream, ForwardRequest, LogRequest, LogStream, ObjectError, ObjectTarget, PortForward,
+    ResourceKind, UpdateAccess, WriteMode,
 };
 use kubepulse_extension_api::{ExtensionRequest, ExtensionResponse, KindRef};
 use kubepulse_extension_host::{CallError, ContributionSet};
@@ -104,6 +104,14 @@ impl ClusterServices for Services {
 
     fn restart_object(&self, _: &str, _: ObjectTarget) -> Reply<()> {
         Box::pin(async { Err(ObjectError::NotConnected) })
+    }
+
+    fn set_unschedulable(&self, _: &str, _: ObjectTarget, _: bool) -> Reply<()> {
+        Box::pin(async { Err(ObjectError::NotConnected) })
+    }
+
+    fn drain_node(&self, _: &str, _: ObjectTarget, _: DrainOptions) -> Option<DrainStream> {
+        None
     }
 
     fn run_cronjob(&self, _: &str, _: ObjectTarget) -> Reply<String> {

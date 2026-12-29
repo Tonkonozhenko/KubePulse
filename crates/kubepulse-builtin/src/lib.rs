@@ -50,6 +50,25 @@ const fn view(
     }
 }
 
+const CLUSTER: &[KindView] = &[view(
+    "",
+    "Node",
+    "Nodes",
+    ViewIcon::Server,
+    &[
+        ("Status", ""),
+        ("Roles", ""),
+        ("Version", ".status.nodeInfo.kubeletVersion"),
+        (
+            "Internal IP",
+            ".status.addresses[?(@.type=='InternalIP')].address",
+        ),
+        ("CPU", ".status.capacity.cpu"),
+        ("Memory", ".status.capacity.memory"),
+        ("Pods", ".status.capacity.pods"),
+    ],
+)];
+
 const WORKLOADS: &[KindView] = &[
     view(
         "",
@@ -244,7 +263,12 @@ struct KindGroup {
     views: &'static [KindView],
 }
 
-const GROUPS: [KindGroup; 5] = [
+const GROUPS: [KindGroup; 6] = [
+    KindGroup {
+        id: "builtin.cluster",
+        name: "Cluster",
+        views: CLUSTER,
+    },
     KindGroup {
         id: "builtin.workloads",
         name: "Workloads",
@@ -279,9 +303,14 @@ fn column_source(kind: &str, title: &str, path: &str) -> ColumnSource {
         ("Pod", "Status") => ColumnSource::Status {
             paths: vec![WAITING_REASON.to_owned(), path.to_owned()],
         },
-        // The host reads these from the whole pod, so they have no path.
+        // The host reads these from the whole object, so they have no path.
         ("Pod", "Containers") => ColumnSource::PodContainers,
         ("Pod", "Restarts") => ColumnSource::PodRestarts,
+        ("Node", "Status") => ColumnSource::NodeStatus,
+        ("Node", "Roles") => ColumnSource::NodeRoles,
+        ("Node", "CPU" | "Memory" | "Pods") => ColumnSource::Quantity {
+            path: path.to_owned(),
+        },
         (_, "Status") => ColumnSource::Status {
             paths: vec![path.to_owned()],
         },
@@ -383,6 +412,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "Cluster",
                 "Workloads",
                 "Network",
                 "Config",
@@ -441,7 +471,11 @@ mod tests {
 
     #[test]
     fn secret_columns_never_read_values() {
-        let config = &manifests()[2];
+        let manifests = manifests();
+        let config = manifests
+            .iter()
+            .find(|manifest| manifest.id == "builtin.config")
+            .unwrap();
         let secret = KindRef::new("", "Secret");
         for column in config
             .contributions

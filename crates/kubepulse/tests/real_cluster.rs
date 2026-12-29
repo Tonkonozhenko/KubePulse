@@ -14,9 +14,9 @@ use std::{
 };
 
 use kubepulse_cluster::{
-    ConnectionState, ExecRequest, ExecSize, ExecState, ExecStream, ForwardFailure, ForwardKind,
-    ForwardRequest, ForwardState, ObjectTarget, PortForward, ResourceKind, SessionOptions,
-    bind_local,
+    ConnectionState, DrainError, DrainOptions, ExecRequest, ExecSize, ExecState, ExecStream,
+    ForwardFailure, ForwardKind, ForwardRequest, ForwardState, ObjectTarget, PortForward,
+    ResourceKind, SessionOptions, bind_local,
 };
 use kubepulse_extension_host::{ContributionSet, ExtensionHost, HostOptions};
 use kubepulse_store::{Row, View, ViewQuery};
@@ -117,6 +117,8 @@ impl Kubectl {
     }
 
     fn remove_fixtures(&self) {
+        // The profile's only node has its name.
+        self.run(&["uncordon", CONTEXT]);
         for (kind, name) in [("namespace", NAMESPACE), ("crd", CRD)] {
             self.run(&["delete", kind, name, "--ignore-not-found", "--wait=false"]);
         }
@@ -347,6 +349,7 @@ fn browses_a_real_cluster() {
     let groups = navigation(&resources, &contributions);
     let names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
     for category in [
+        "Cluster",
         "Workloads",
         "Network",
         "Config",
@@ -513,6 +516,60 @@ fn browses_a_real_cluster() {
         NAMESPACE,
     ]);
     assert_eq!(owner, "CronJob/backup");
+
+    // The node reads as the cluster reports it, and can be cordoned and back.
+    let nodes = served(&state, "Node").expect("Nodes are served");
+    let table = browser.view(&nodes);
+    let node = wait_for("the node", WAIT, || row(&table, CONTEXT));
+    let shown = |row: &Row, title: &str| cell(&nodes, &contributions, row, title);
+    assert_eq!(shown(&node, "Status"), "Ready");
+    assert_eq!(shown(&node, "Roles"), "control-plane");
+    for title in ["Version", "Internal IP", "CPU", "Memory", "Pods"] {
+        assert!(!shown(&node, title).is_empty(), "{title}");
+    }
+    let target = ObjectTarget {
+        kind: nodes.clone(),
+        namespace: None,
+        name: CONTEXT.to_owned(),
+    };
+    for (unschedulable, status) in [(true, "Ready, SchedulingDisabled"), (false, "Ready")] {
+        browser
+            .wait(
+                browser
+                    .services
+                    .set_unschedulable(CONTEXT, target.clone(), unschedulable),
+            )
+            .expect("the node changes");
+        wait_for(status, WAIT, || {
+            row(&table, CONTEXT).filter(|row| shown(row, "Status") == status)
+        });
+    }
+
+    // Draining would lose the pod that nothing manages, so nothing happens.
+    let drain = browser
+        .services
+        .drain_node(CONTEXT, target, DrainOptions::default())
+        .expect("the cluster is connected");
+    let mut updates = drain.subscribe();
+    let status = browser
+        .within(async {
+            updates
+                .wait_for(|status| status.result.is_some())
+                .await
+                .unwrap()
+                .clone()
+        })
+        .expect("the drain ends");
+    let Some(Err(DrainError::Refused(refusal))) = status.result else {
+        panic!("the drain is refused: {status:?}");
+    };
+    let unpullable = format!("{NAMESPACE}/unpullable");
+    assert!(refusal.unmanaged.contains(&unpullable), "{refusal:?}");
+    let unschedulable = "jsonpath={.spec.unschedulable}";
+    assert_eq!(
+        kubectl.run(&["get", "node", CONTEXT, "-o", unschedulable]),
+        ""
+    );
 
     // A definition installed now joins the navigation with no reconnect.
     assert!(served(&state, "Widget").is_none());

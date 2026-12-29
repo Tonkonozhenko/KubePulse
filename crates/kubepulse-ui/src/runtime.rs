@@ -11,10 +11,10 @@ use std::{
 
 use async_trait::async_trait;
 use kubepulse_cluster::{
-    ClusterEntry, ClusterList, ConnectionState, EventRecord, ExecRequest, ExecSize, ExecStream,
-    FileError, ForwardRequest, KubeconfigWatcher, LogRequest, LogStream, ObjectError, ObjectTarget,
-    PortForward, ResourceKind, SessionHandle, SessionManager, SessionOptions, UpdateAccess,
-    WriteMode, load,
+    ClusterEntry, ClusterList, ConnectionState, DrainOptions, DrainStream, EventRecord,
+    ExecRequest, ExecSize, ExecStream, FileError, ForwardRequest, KubeconfigWatcher, LogRequest,
+    LogStream, ObjectError, ObjectTarget, PortForward, ResourceKind, SessionHandle, SessionManager,
+    SessionOptions, UpdateAccess, WriteMode, load,
 };
 use kubepulse_extension_api::{
     ChangeOutcome, ChangeRequest, ClusterRef, ExtensionRequest, ExtensionResponse, HostError,
@@ -352,6 +352,28 @@ impl ClusterServices for RuntimeServices {
     fn restart_object(&self, context: &str, target: ObjectTarget) -> Reply<()> {
         let session = self.session(context);
         self.on_runtime(async move { session?.restart_object(&target).await })
+    }
+
+    fn set_unschedulable(
+        &self,
+        context: &str,
+        target: ObjectTarget,
+        unschedulable: bool,
+    ) -> Reply<()> {
+        let session = self.session(context);
+        self.on_runtime(async move { session?.set_unschedulable(&target, unschedulable).await })
+    }
+
+    fn drain_node(
+        &self,
+        context: &str,
+        target: ObjectTarget,
+        options: DrainOptions,
+    ) -> Option<DrainStream> {
+        let cluster = self.clusters.get(context)?;
+        let _runtime = self.runtime.enter();
+        let label = t!("drain.work", name = target.name);
+        Some(cluster.handle.drain_node(target, options, &label))
     }
 
     fn run_cronjob(&self, context: &str, target: ObjectTarget) -> Reply<String> {

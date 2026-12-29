@@ -15,8 +15,9 @@ use gpui_kit::{
     test::TestWindowExt as _,
 };
 use kubepulse_cluster::{
-    ConnectionState, EventRecord, ForwardFailure, ForwardKind, ForwardRequest, ForwardState,
-    ObjectError, ObjectTarget, PrinterColumn, RawObject, ResourceKind, WatchEvent,
+    BlockedPod, ConnectionState, DrainError, DrainOptions, DrainStatus, EventRecord,
+    ForwardFailure, ForwardKind, ForwardRequest, ForwardState, ObjectError, ObjectTarget,
+    PrinterColumn, RawObject, Refusal, ResourceKind, WatchEvent,
 };
 use kubepulse_extension_api::{
     ColumnContribution, ColumnSource, Contributions, DetailTabContribution, ExtensionRequest,
@@ -25,7 +26,8 @@ use kubepulse_extension_api::{
 use kubepulse_extension_host::ContributionSet;
 use kubepulse_store::{
     Cell, SortDirection, SortKey, WatchSource,
-    pod::{ContainerKind, Health},
+    health::Health,
+    pod::ContainerKind,
     synthetic::{SyntheticCluster, pod, pod_kind},
 };
 use kubepulse_ui::{
@@ -33,8 +35,8 @@ use kubepulse_ui::{
     cluster_tab::ClusterTab,
     forward_dialog::{ForwardDialog, ForwardField},
     forwards::SharedForwards,
+    health::{containers_text, issues_text, squares, state_text, termination_text},
     identity::{ClusterKey, IdentityStore},
-    pod_health::{containers_text, issues_text, squares, state_text, termination_text},
     preferences::Preferences,
     resource_browser::{ResourceBrowser, header_width, value_width},
     runtime::{ClusterState, ClusterStatus},
@@ -3868,4 +3870,306 @@ fn the_panel_lists_every_container_of_a_pod(cx: &mut TestAppContext) {
 fn the_panel_of_another_kind_has_no_containers(cx: &mut TestAppContext) {
     let mut harness = detailed_kind(cx, deployment_kind());
     assert!(!harness.exists("detail-containers".into()));
+}
+
+// Nodes
+
+fn node_contributions() -> ContributionSet {
+    let column = |title: &str, source| ColumnContribution {
+        id: title.to_lowercase(),
+        title: title.into(),
+        kind: KindRef::new("", "Node"),
+        source,
+    };
+    let quantity = |path: &str| ColumnSource::Quantity { path: path.into() };
+    ContributionSet {
+        version: 1,
+        extensions: vec![(
+            "builtin".to_owned(),
+            Contributions {
+                columns: vec![
+                    column("Status", ColumnSource::NodeStatus),
+                    column("CPU", quantity(".status.capacity.cpu")),
+                    column("Memory", quantity(".status.capacity.memory")),
+                ],
+                ..Default::default()
+            },
+        )],
+        ..ContributionSet::default()
+    }
+}
+
+/// After the checkbox and the name.
+const NODE_STATUS: usize = 2;
+const NODE_CPU: usize = 3;
+const NODE_MEMORY: usize = 4;
+
+fn node(name: &str, cordoned: bool, pressure: bool) -> Value {
+    json!({
+        "metadata": {"name": name, "uid": name},
+        "spec": {"unschedulable": cordoned},
+        "status": {
+            "conditions": [
+                {"type": "MemoryPressure", "status": if pressure { "True" } else { "False" }, "message": "low"},
+                {"type": "Ready", "status": "True"},
+            ],
+            "capacity": {"cpu": "8", "memory": "32617988Ki"},
+        },
+    })
+}
+
+/// `n1` is healthy, and `n2` is cordoned and under memory pressure.
+fn nodes(cx: &mut TestAppContext, protected: bool) -> (Harness<'_>, Arc<FakeServices>) {
+    let objects = [node("n1", false, false), node("n2", true, true)];
+    let rows = objects
+        .iter()
+        .map(|object| {
+            let name = object["metadata"]["name"].as_str().unwrap();
+            raw(name, None, object.clone())
+        })
+        .collect();
+    let source = Arc::new(ScriptedSource::default().with("Node", rows));
+    let services = Arc::new(FakeServices::new(
+        source as Arc<dyn WatchSource>,
+        node_contributions(),
+    ));
+    for object in objects {
+        services.add_object(&node_kind(), None, object);
+    }
+    let mut harness = harness(cx, services.clone(), vec![node_kind()], protected);
+    harness.open_kind(&node_kind());
+    harness.wait_for_rows(2);
+    harness.update_browser(|browser, cx| {
+        browser.set_sort(Some((SortKey::Name, SortDirection::Ascending)), cx);
+    });
+    let browser = harness.browser();
+    harness.wait_for_names(&browser, &["n1", "n2"]);
+    (harness, services)
+}
+
+fn drained(services: &FakeServices) -> Vec<(String, DrainOptions)> {
+    services
+        .drains
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(target, options, _)| (target.name.clone(), *options))
+        .collect()
+}
+
+fn publish(harness: &mut Harness<'_>, services: &FakeServices, status: DrainStatus) {
+    let feed = services.drains.lock().unwrap().last().unwrap().2.clone();
+    feed.send_replace(status);
+    harness.cx.run_until_parked();
+}
+
+fn finished(result: Result<(), DrainError>) -> DrainStatus {
+    DrainStatus {
+        result: Some(result),
+        ..DrainStatus::default()
+    }
+}
+
+#[gpui_kit::test]
+fn a_node_status_shows_its_problems_in_the_table_and_the_panel(cx: &mut TestAppContext) {
+    let (mut harness, _) = nodes(cx, false);
+    let rows = harness.cells(2).1;
+    assert_eq!(rows[0][1], "Ready");
+    assert_eq!(rows[1][1], "Ready, SchedulingDisabled");
+    assert_eq!(harness.tone(0, NODE_STATUS), Some(Tone::Success));
+    assert_eq!(harness.tone(1, NODE_STATUS), Some(Tone::Danger));
+    assert!(!harness.exists(format!("issues-0:{NODE_STATUS}")));
+    assert!(harness.exists(format!("issues-1:{NODE_STATUS}")));
+    let browser = harness.browser();
+    let issues = harness
+        .cx
+        .update(|_, cx| issues_text(&browser.read(cx).snapshot().rows[1].cells[0]));
+    assert_eq!(
+        issues.as_deref(),
+        Some("MemoryPressure — low\nCordoned, so it accepts no new pods")
+    );
+
+    harness.open_object(target(node_kind(), None, "n2"));
+    let detail = harness.detail().unwrap();
+    let (status, tone) = harness.cx.update(|_, cx| {
+        let detail = detail.read(cx);
+        (
+            detail.status().map(|status| status.into_owned()),
+            detail.status_tone(),
+        )
+    });
+    assert_eq!(status.as_deref(), Some("Ready, SchedulingDisabled"));
+    assert_eq!(tone, Some(Tone::Danger));
+}
+
+#[gpui_kit::test]
+fn memory_is_readable_and_copies_as_received(cx: &mut TestAppContext) {
+    let (mut harness, _) = nodes(cx, false);
+    let browser = harness.browser();
+    let shown = harness.cx.update(|_, cx| {
+        let table = browser.read(cx).table().read(cx);
+        table
+            .delegate()
+            .display_text(0, NODE_MEMORY, Utc::now(), cx)
+    });
+    assert_eq!(shown, "31.1Gi");
+    assert_eq!(harness.cells(1).1[0][2..4], ["8", "32617988Ki"]);
+    assert!(harness.exists(format!("quantity-0:{NODE_MEMORY}")));
+    assert!(!harness.exists(format!("quantity-0:{NODE_CPU}")));
+}
+
+#[gpui_kit::test]
+fn nodes_offer_cordon_or_uncordon_by_their_state(cx: &mut TestAppContext) {
+    let (mut harness, _) = nodes(cx, false);
+    assert!(harness.exists_at(("row-cordon", 0usize)));
+    assert!(!harness.exists_at(("row-uncordon", 0usize)));
+    assert!(harness.exists_at(("row-uncordon", 1usize)));
+    assert!(!harness.exists_at(("row-cordon", 1usize)));
+    assert!(harness.exists_at(("row-drain", 1usize)));
+
+    harness.click("select-all".into());
+    for id in ["cordon-checked", "uncordon-checked", "drain-checked"] {
+        assert!(harness.exists(id.into()), "{id}");
+    }
+
+    harness.open_object(target(node_kind(), None, "n2"));
+    assert!(harness.exists("uncordon-object".into()));
+    assert!(harness.exists("drain-object".into()));
+    assert!(!harness.exists("cordon-object".into()));
+}
+
+#[gpui_kit::test]
+fn pods_offer_no_node_actions(cx: &mut TestAppContext) {
+    let (mut harness, _, _) = few_pods(cx, 1, false);
+    assert!(!harness.exists_at(("row-cordon", 0usize)));
+    assert!(!harness.exists_at(("row-drain", 0usize)));
+}
+
+#[gpui_kit::test]
+fn cordoning_waits_for_a_click_and_refreshes_the_panel(cx: &mut TestAppContext) {
+    let (mut harness, services) = nodes(cx, false);
+    harness.open_object(target(node_kind(), None, "n1"));
+    harness.click("cordon-object".into());
+    assert!(services.cordoned.lock().unwrap().is_empty());
+
+    services.objects.lock().unwrap().clear();
+    services.add_object(&node_kind(), None, node("n1", true, false));
+    harness.click("object-confirm".into());
+
+    assert_eq!(sorted_names(&services.cordoned), ["n1"]);
+    assert!(!dialog_open(&mut harness));
+    assert!(harness.exists("uncordon-object".into()));
+}
+
+#[gpui_kit::test]
+fn draining_on_a_protected_cluster_needs_the_nodes_name(cx: &mut TestAppContext) {
+    let (mut harness, _) = nodes(cx, true);
+    harness.click_at(("row-drain", 0usize));
+    assert!(!harness.exists("object-confirm".into()));
+    type_name(&mut harness, "n1");
+    assert!(harness.exists("object-confirm".into()));
+}
+
+#[gpui_kit::test]
+fn nodes_drain_one_after_another(cx: &mut TestAppContext) {
+    let (mut harness, services) = nodes(cx, false);
+    harness.click("select-all".into());
+    harness.click("drain-checked".into());
+    assert!(services.drains.lock().unwrap().is_empty());
+    harness.click("object-confirm".into());
+    let started = |services: &FakeServices| services.drains.lock().unwrap().len();
+    assert_eq!(started(&services), 1);
+
+    publish(
+        &mut harness,
+        &services,
+        DrainStatus {
+            gone: 7,
+            total: 12,
+            blocked: vec![BlockedPod {
+                pod: "ns/web".into(),
+                reason: "over budget".into(),
+            }],
+            result: None,
+        },
+    );
+    assert!(harness.exists("drain-progress".into()));
+    assert!(harness.exists_at(("drain-blocked", 0usize)));
+    assert_eq!(started(&services), 1);
+
+    publish(&mut harness, &services, finished(Ok(())));
+    assert_eq!(started(&services), 2);
+    assert!(!harness.exists_at(("drain-blocked", 0usize)));
+    publish(&mut harness, &services, finished(Ok(())));
+
+    assert!(!dialog_open(&mut harness));
+    assert_eq!(harness.checked().len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_refused_drain_is_retried_with_what_the_user_allows(cx: &mut TestAppContext) {
+    let (mut harness, services) = nodes(cx, false);
+    harness.click_at(("row-drain", 0usize));
+    harness.click("object-confirm".into());
+    let refusal = Refusal {
+        unmanaged: vec!["ns/alone".into()],
+        ..Refusal::default()
+    };
+    publish(
+        &mut harness,
+        &services,
+        finished(Err(DrainError::Refused(refusal))),
+    );
+    assert!(harness.exists("object-error".into()));
+
+    harness.click("drain-unmanaged".into());
+    harness.click("object-confirm".into());
+
+    let allowed = DrainOptions {
+        unmanaged: true,
+        local_data: false,
+    };
+    assert_eq!(
+        drained(&services),
+        [
+            ("n1".to_owned(), DrainOptions::default()),
+            ("n1".to_owned(), allowed)
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn cancelling_a_drain_stops_it_and_refreshes_the_panel(cx: &mut TestAppContext) {
+    let (mut harness, services) = nodes(cx, false);
+    harness.open_object(target(node_kind(), None, "n1"));
+    harness.click("drain-object".into());
+    harness.click("object-confirm".into());
+    assert!(!services.drains.lock().unwrap()[0].2.is_closed());
+
+    services.objects.lock().unwrap().clear();
+    services.add_object(&node_kind(), None, node("n1", true, false));
+    harness.click("object-cancel".into());
+
+    assert!(services.drains.lock().unwrap()[0].2.is_closed());
+    assert!(!dialog_open(&mut harness));
+    assert!(harness.exists("uncordon-object".into()));
+}
+
+#[gpui_kit::test]
+fn the_right_click_menu_offers_uncordon_on_a_cordoned_node(cx: &mut TestAppContext) {
+    let (mut harness, services) = nodes(cx, false);
+    harness.cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.right_click(cell(1, 1), cx);
+    });
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("popup-menu").click(ElementId::Integer(0), cx);
+    });
+    harness.cx.run_until_parked();
+
+    harness.click("object-confirm".into());
+    assert_eq!(sorted_names(&services.uncordoned), ["n2"]);
+    assert!(services.cordoned.lock().unwrap().is_empty());
 }

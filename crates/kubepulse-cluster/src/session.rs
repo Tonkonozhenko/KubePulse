@@ -22,7 +22,7 @@ use serde::Deserialize;
 use tokio::{sync::watch, time};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use crate::resource_watch::SessionHandle;
+use crate::{resource_watch::SessionHandle, retry};
 
 /// Definitions read in one request, which bounds a single response.
 const DEFINITION_PAGE_SIZE: u32 = 50;
@@ -322,7 +322,7 @@ async fn establish(
         state.send_replace(ConnectionState::Authenticating);
     }
     // Building the client runs any credential helper and blocks until it exits.
-    let build = tokio::task::spawn_blocking(move || Client::try_from(config));
+    let build = tokio::task::spawn_blocking(move || retry::client(config));
     let client = time::timeout(options.auth_timeout, build)
         .await
         .map_err(|_| "the credential helper timed out".to_owned())?

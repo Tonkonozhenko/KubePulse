@@ -77,7 +77,7 @@ These rules hold the design together:
 - **Scale:** the target is 10k pods in each cluster. Watches are shared and reference-counted per cluster and resource kind, the store keeps compact rows rather than full objects, and snapshots publish at most once per frame.
 - **Extensions:** built-in features use the same contract as plugins, with no private access to core state. Every value crossing the contract is owned and serializable, so a sandboxed loader can be added later without changing it.
 - **Extension UI:** extensions describe interfaces with host-defined elements and never receive toolkit types or credentials. Log, terminal, and editor surfaces are host-owned, so high-rate data stays out of the contract.
-- **Cluster changes:** every change, including one from an extension, goes through dry run, diff review, user confirmation, then a replace carrying `resourceVersion`. Deleting, restarting a workload, and running a CronJob are the exceptions: each runs after an explicit confirmation naming the cluster, namespace, and objects. A restart still writes with `resourceVersion`.
+- **Cluster changes:** every change, including one from an extension, goes through dry run, diff review, user confirmation, then a replace carrying `resourceVersion`. Deleting, restarting a workload, running a CronJob, and cordoning, uncordoning, or draining a node are the exceptions: each runs after an explicit confirmation naming the cluster, namespace, and objects. A restart, cordon, or uncordon still writes with `resourceVersion`.
 
 ## Constraints
 
@@ -98,7 +98,7 @@ These rules hold the design together:
 - **Comments:** none unless the code is non-obvious.
 - **Language:** use the latest stable Rust features.
 - **Tests:** do not write tests for obvious error checks.
-- **Text:** user-visible text in `kubepulse-ui` comes from `locales/en.json` through `t!`, and titles in `kubepulse-builtin` need an entry in its `locales/en.json`. Avoid plurals, because catalogs have no plural rules. Show data from clusters and extensions exactly as received, after a translated summary if it is an error. Table timestamps are the exception: they show as ages, with the exact value on hover, when copied, and in the detail panel.
+- **Text:** user-visible text in `kubepulse-ui` comes from `locales/en.json` through `t!`, and titles in `kubepulse-builtin` need an entry in its `locales/en.json`. Avoid plurals, because catalogs have no plural rules. Show data from clusters and extensions exactly as received, after a translated summary if it is an error. Two table values are the exceptions, with the exact value on hover and when copied: timestamps show as ages, and amounts in binary units show in a readable one, such as `31.1Gi`.
 - **Colors:** views take colors from `cx.theme()`. The only literal colors are cluster identity colors.
 
 ## Agent flow

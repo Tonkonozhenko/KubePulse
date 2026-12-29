@@ -1,11 +1,12 @@
-//! How a pod's health is worded and drawn, for the table and the detail panel
+//! How an object's health is worded and drawn, for the table and the detail panel
 //! alike.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{component::tooltip::Tooltip, *};
 use kubepulse_store::{
     Cell, Containers, Restarts,
-    pod::{Cause, ContainerState, Health, Issue, Probe, Termination},
+    health::{Cause, Health, Issue},
+    pod::{ContainerState, Probe, Termination},
 };
 use rust_i18n::t;
 
@@ -43,6 +44,13 @@ fn issues(cell: &Cell) -> &[Issue] {
     }
 }
 
+/// Whether this is the status of a node that accepts no new pods.
+pub fn is_cordoned(cell: &Cell) -> bool {
+    issues(cell)
+        .iter()
+        .any(|issue| issue.cause == Cause::Cordoned)
+}
+
 fn with_reason(text: String, reason: Option<&str>) -> String {
     match reason {
         Some(reason) => t!("pod.with_reason", text = text, reason = reason).to_string(),
@@ -51,7 +59,7 @@ fn with_reason(text: String, reason: Option<&str>) -> String {
 }
 
 fn issue_text(issue: &Issue) -> String {
-    let text = match issue.cause {
+    let text = match &issue.cause {
         Cause::Deleting => t!("pod.deleting"),
         Cause::CannotStart => t!("pod.cannot_start"),
         Cause::Exited(code) => t!("pod.exited", code = code),
@@ -59,6 +67,9 @@ fn issue_text(issue: &Issue) -> String {
         Cause::ProbeNotPassed(Probe::Readiness) => t!("pod.readiness_probe"),
         Cause::ReadinessGate => t!("pod.readiness_gate"),
         Cause::Unschedulable => t!("pod.unschedulable"),
+        Cause::NodeNotReady => t!("node.not_ready"),
+        Cause::NodeCondition(kind) => kind.to_string().into(),
+        Cause::Cordoned => t!("node.cordoned"),
     };
     let text = match &issue.container {
         Some(name) => t!("pod.container_line", name = name, text = text),
@@ -67,7 +78,7 @@ fn issue_text(issue: &Issue) -> String {
     with_reason(text.to_string(), issue.detail.as_deref())
 }
 
-/// What is wrong with the pod, one line each, or `None` if nothing is.
+/// What is wrong with the object, one line each, or `None` if nothing is.
 pub fn issues_text(cell: &Cell) -> Option<String> {
     let lines: Vec<String> = issues(cell).iter().map(issue_text).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -81,7 +92,7 @@ pub fn explained(id: impl Into<ElementId>, text: String) -> Stateful<Div> {
         .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
-/// A status as a tag, with the pod's issues on hover under the id `id`.
+/// A status as a tag, with its issues on hover under the id `id`.
 pub fn status_badge(id: impl Into<ElementId>, cell: &Cell) -> AnyElement {
     let tag = status_tag(cell.text().into_owned(), status_cell_tone(cell));
     match issues_text(cell) {

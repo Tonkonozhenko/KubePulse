@@ -5,8 +5,9 @@ use std::{future::Future, io, pin::Pin, sync::Arc};
 
 use gpui_kit::Global;
 use kubepulse_cluster::{
-    EventRecord, ExecRequest, ExecSize, ExecStream, ForwardRequest, LogRequest, LogStream,
-    ObjectError, ObjectTarget, PortForward, ResourceKind, UpdateAccess, WriteMode,
+    DrainOptions, DrainStream, EventRecord, ExecRequest, ExecSize, ExecStream, ForwardRequest,
+    LogRequest, LogStream, ObjectError, ObjectTarget, PortForward, ResourceKind, UpdateAccess,
+    WriteMode,
 };
 use kubepulse_extension_api::{ExtensionRequest, ExtensionResponse, KindRef};
 use kubepulse_extension_host::{CallError, ContributionSet};
@@ -27,6 +28,20 @@ pub trait ClusterServices: Send + Sync + 'static {
     ) -> Reply<Vec<EventRecord>>;
     fn delete_object(&self, context: &str, target: ObjectTarget) -> Reply<()>;
     fn restart_object(&self, context: &str, target: ObjectTarget) -> Reply<()>;
+    /// Cordons or uncordons a node.
+    fn set_unschedulable(
+        &self,
+        context: &str,
+        target: ObjectTarget,
+        unschedulable: bool,
+    ) -> Reply<()>;
+    /// Starts draining a node, or returns `None` if the cluster is not connected.
+    fn drain_node(
+        &self,
+        context: &str,
+        target: ObjectTarget,
+        options: DrainOptions,
+    ) -> Option<DrainStream>;
     /// Creates a Job from the CronJob and returns the Job's name.
     fn run_cronjob(&self, context: &str, target: ObjectTarget) -> Reply<String>;
     fn replace_object(

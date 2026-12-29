@@ -33,11 +33,13 @@ use rust_i18n::t;
 
 use crate::{
     cluster_model::ClusterModel,
-    columns::{columns_for, is_pod, is_service, kind_operation, kind_ref},
+    columns::{columns_for, is_pod, is_service, kind_operations, kind_ref},
     declarative::{DeclarativeView, FormSubmitted},
+    health::{
+        health_tone, is_cordoned, state_text, status_badge, status_cell_tone, termination_text,
+    },
     identity::ClusterKey,
     object_dialog::Operation,
-    pod_health::{health_tone, state_text, status_badge, status_cell_tone, termination_text},
     services::ClusterServices,
     status::{Tone, condition_tone, event_tone, tone_tag},
 };
@@ -556,11 +558,21 @@ impl DetailView {
                     cx.emit(DetailEvent::Forward(this.target.clone()));
                 }))
         });
-        let operation = kind_operation(&self.target.kind)
+        let cordoned = self.status.as_ref().is_some_and(is_cordoned);
+        let operations: Vec<_> = kind_operations(&self.target.kind)
+            .iter()
+            .filter(|operation| match operation {
+                Operation::Cordon => !cordoned,
+                Operation::Uncordon => cordoned,
+                _ => true,
+            })
             .filter(|_| loaded)
-            .map(|operation| {
+            .map(|&operation| {
                 let id = match operation {
                     Operation::Run => "run-object",
+                    Operation::Cordon => "cordon-object",
+                    Operation::Uncordon => "uncordon-object",
+                    Operation::Drain => "drain-object",
                     _ => "restart-object",
                 };
                 Button::new(id)
@@ -571,7 +583,8 @@ impl DetailView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(DetailEvent::Confirm(operation, this.target.clone()));
                     }))
-            });
+            })
+            .collect();
         let actions = loaded.then(|| {
             div()
                 .flex()
@@ -580,7 +593,7 @@ impl DetailView {
                 .children(logs)
                 .children(shell)
                 .children(forward)
-                .children(operation)
+                .children(operations)
                 .child(
                     Button::new("edit-object")
                         .cursor_pointer()

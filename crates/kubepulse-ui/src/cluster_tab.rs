@@ -19,7 +19,7 @@ use rust_i18n::t;
 
 use crate::{
     cluster_model::{ClusterModel, can_connect},
-    columns::{columns_for, kind_icon, kind_ref, kind_title},
+    columns::{columns_for, is_node, kind_icon, kind_ref, kind_title},
     detail::{DetailEvent, DetailView},
     forward_dialog::ForwardDialog,
     icons::view_glyph,
@@ -284,15 +284,28 @@ impl ClusterTab {
             targets,
             self.model.clone(),
             self.services.clone(),
-            move |done, _, cx| {
-                if operation == Operation::Delete {
-                    let _ = tab.update(cx, |tab, cx| tab.objects_deleted(&done, cx));
-                }
+            move |done, window, cx| {
+                let _ = tab.update(cx, |tab, cx| match operation {
+                    Operation::Delete => tab.objects_deleted(&done, cx),
+                    Operation::Cordon | Operation::Uncordon | Operation::Drain => {
+                        tab.reload_node(window, cx);
+                    }
+                    Operation::Restart | Operation::Run => {}
+                });
             },
             window,
             cx,
         );
         self.object_dialog = dialog.downgrade();
+    }
+
+    /// The panel loads its object once, so it is opened again after the node
+    /// changed.
+    fn reload_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.detail.as_ref().map(|detail| detail.read(cx).target());
+        if let Some(node) = open.filter(|open| is_node(&open.kind)).cloned() {
+            self.open_object(node, window, cx);
+        }
     }
 
     fn objects_deleted(&mut self, deleted: &[ObjectTarget], cx: &mut Context<Self>) {

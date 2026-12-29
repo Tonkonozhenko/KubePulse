@@ -1,8 +1,16 @@
 mod support;
 
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
 use kubepulse_cluster::{
-    ConnectionState, ObjectError, ObjectTarget, ResourceKind, SessionHandle, SessionManager,
-    WriteMode, manifest,
+    BlockedPod, ConnectionState, DrainError, DrainOptions, DrainStatus, DrainStream, ObjectError,
+    ObjectTarget, ResourceKind, SessionHandle, SessionManager, WriteMode, manifest,
 };
 use serde_json::{Value, json};
 use support::*;
@@ -16,7 +24,7 @@ const OBJECT_PATH: &str = "/api/v1/namespaces/default/configmaps/app";
 
 struct Connected {
     handle: SessionHandle,
-    _sessions: SessionManager,
+    sessions: SessionManager,
     _dir: TempDir,
 }
 
@@ -32,7 +40,7 @@ async fn connect(server: &MockServer) -> Connected {
     .await;
     Connected {
         handle: session.handle(),
-        _sessions: sessions,
+        sessions,
         _dir: dir,
     }
 }
@@ -350,4 +358,317 @@ async fn running_a_cronjob_creates_an_owned_job_and_returns_its_name() {
     assert_eq!(sent["metadata"]["generateName"], "backup-manual-");
     assert_eq!(sent["metadata"]["ownerReferences"][0]["uid"], "u-1");
     assert_eq!(sent["metadata"]["ownerReferences"][0]["controller"], true);
+}
+
+#[tokio::test]
+async fn a_busy_server_is_asked_again() {
+    let server = api_server().await;
+    get(OBJECT_PATH, status(503, "ServiceUnavailable", "busy"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    get(OBJECT_PATH, reply(&live("1", "a")))
+        .mount(&server)
+        .await;
+    let connected = connect(&server).await;
+
+    assert!(connected.handle.get_object(&target()).await.is_ok());
+}
+
+// Nodes
+
+const NODE_PATH: &str = "/api/v1/nodes/n1";
+
+fn node_target() -> ObjectTarget {
+    let mut target = workload("Node", "nodes", "", "n1");
+    target.kind.namespaced = false;
+    target.namespace = None;
+    target
+}
+
+fn node(version: &str, spec: Value) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "Node",
+        "metadata": {"name": "n1", "resourceVersion": version},
+        "spec": spec,
+    })
+}
+
+/// Echoes every write to the node.
+async fn mount_node(server: &MockServer, spec: Value) {
+    get(NODE_PATH, reply(&node("1", spec))).mount(server).await;
+    Mock::given(method("PUT"))
+        .and(path(NODE_PATH))
+        .respond_with(|request: &Request| reply(&request.body_json().unwrap()))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn cordoning_retries_a_conflict_on_the_newer_node() {
+    let server = api_server().await;
+    get(NODE_PATH, reply(&node("1", json!({}))))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(NODE_PATH))
+        .respond_with(status(409, "Conflict", "the object has been modified"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_node(&server, json!({"podCIDR": "10.0.0.0/24"})).await;
+    let connected = connect(&server).await;
+
+    let handle = &connected.handle;
+    handle
+        .set_unschedulable(&node_target(), true)
+        .await
+        .unwrap();
+
+    let sent = writes(&server).await;
+    assert_eq!(sent.len(), 2);
+    let last: Value = sent[1].body_json().unwrap();
+    assert_eq!(
+        last["spec"],
+        json!({"podCIDR": "10.0.0.0/24", "unschedulable": true})
+    );
+}
+
+#[tokio::test]
+async fn uncordoning_removes_the_mark_and_repeating_it_writes_nothing() {
+    let server = api_server().await;
+    mount_node(&server, json!({"unschedulable": true})).await;
+    let connected = connect(&server).await;
+    let handle = &connected.handle;
+
+    handle
+        .set_unschedulable(&node_target(), true)
+        .await
+        .unwrap();
+    assert!(writes(&server).await.is_empty(), "it is already cordoned");
+
+    handle
+        .set_unschedulable(&node_target(), false)
+        .await
+        .unwrap();
+    let sent = writes(&server).await;
+    let written: Value = sent[0].body_json().unwrap();
+    assert_eq!(written["spec"], json!({}));
+}
+
+fn pod(name: &str, uid: &str, owner: Option<&str>) -> Value {
+    let owners = owner.map(|kind| {
+        json!([{"apiVersion": "apps/v1", "kind": kind, "name": "o", "uid": "o", "controller": true}])
+    });
+    json!({
+        "metadata": {"name": name, "namespace": "ns", "uid": uid, "ownerReferences": owners},
+        "spec": {"containers": []},
+        "status": {"phase": "Running"},
+    })
+}
+
+fn pod_list(pods: &[Value]) -> ResponseTemplate {
+    reply(&json!({"kind": "PodList", "apiVersion": "v1", "metadata": {}, "items": pods}))
+}
+
+/// Lists `before` for the two plans of a drain, and `after` from then on.
+async fn mount_pods(server: &MockServer, before: Vec<Value>, after: Vec<Value>) {
+    let lists = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/pods"))
+        .and(query_param("fieldSelector", "spec.nodeName=n1"))
+        .respond_with(move |_: &Request| {
+            let planning = lists.fetch_add(1, Ordering::SeqCst) < 2;
+            pod_list(if planning { &before } else { &after })
+        })
+        .mount(server)
+        .await;
+}
+
+fn eviction(name: &str, response: ResponseTemplate) -> Mock {
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v1/namespaces/ns/pods/{name}/eviction")))
+        .respond_with(response)
+}
+
+fn evicted() -> ResponseTemplate {
+    let body = json!({"kind": "Status", "apiVersion": "v1", "status": "Success"});
+    ResponseTemplate::new(201).set_body_raw(body.to_string(), "application/json")
+}
+
+fn over_budget() -> ResponseTemplate {
+    status(429, "TooManyRequests", "it would violate the budget")
+}
+
+async fn evictions(server: &MockServer) -> Vec<Request> {
+    let mut sent = server.received_requests().await.unwrap();
+    sent.retain(|request| request.url.path().ends_with("/eviction"));
+    sent
+}
+
+fn drain(connected: &Connected) -> DrainStream {
+    connected
+        .handle
+        .drain_node(node_target(), DrainOptions::default(), "drain")
+}
+
+async fn drained_until(
+    stream: &DrainStream,
+    found: impl FnMut(&DrainStatus) -> bool,
+) -> DrainStatus {
+    let mut status = stream.subscribe();
+    tokio::time::timeout(WAIT, status.wait_for(found))
+        .await
+        .expect("the drain should get there")
+        .expect("the drain should still run")
+        .clone()
+}
+
+#[tokio::test]
+async fn a_refused_drain_changes_nothing() {
+    let server = api_server().await;
+    mount_node(&server, json!({})).await;
+    let pods = vec![pod("alone", "u1", None)];
+    mount_pods(&server, pods.clone(), pods).await;
+    let connected = connect(&server).await;
+
+    let stream = drain(&connected);
+    let status = drained_until(&stream, |status| status.result.is_some()).await;
+
+    let Some(Err(DrainError::Refused(refusal))) = status.result else {
+        panic!("{status:?}");
+    };
+    assert_eq!(refusal.unmanaged, ["ns/alone"]);
+    assert!(!refusal.cordoned);
+    assert!(writes(&server).await.is_empty());
+    assert!(evictions(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_blocked_eviction_shows_its_reason_and_is_tried_again() {
+    let server = api_server().await;
+    mount_node(&server, json!({})).await;
+    let web = pod("web", "u1", Some("ReplicaSet"));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (listed, answered) = (asked.clone(), asked.clone());
+    Mock::given(method("GET"))
+        .and(path("/api/v1/pods"))
+        .respond_with(move |_: &Request| match listed.load(Ordering::SeqCst) {
+            0 | 1 => pod_list(std::slice::from_ref(&web)),
+            // A StatefulSet can put a pod of the same name back.
+            _ => pod_list(&[pod("web", "u2", Some("StatefulSet"))]),
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/namespaces/ns/pods/web/eviction"))
+        .respond_with(
+            move |_: &Request| match answered.fetch_add(1, Ordering::SeqCst) {
+                0 => over_budget(),
+                _ => evicted(),
+            },
+        )
+        .mount(&server)
+        .await;
+    let connected = connect(&server).await;
+
+    let stream = drain(&connected);
+    let status = drained_until(&stream, |status| !status.blocked.is_empty()).await;
+    assert_eq!(
+        status.blocked,
+        [BlockedPod {
+            pod: "ns/web".into(),
+            reason: "it would violate the budget".into(),
+        }]
+    );
+    assert_eq!((status.gone, status.total), (0, 1));
+
+    let status = drained_until(&stream, |status| status.result.is_some()).await;
+    assert_eq!(status.result, Some(Ok(())));
+    assert_eq!((status.gone, status.total), (1, 1));
+    assert_eq!(status.blocked, []);
+    let sent = evictions(&server).await;
+    assert_eq!(sent.len(), 2);
+    let body: Value = sent[0].body_json().unwrap();
+    assert_eq!(body["deleteOptions"]["preconditions"]["uid"], "u1");
+    let cordon: Value = writes(&server).await[0].body_json().unwrap();
+    assert_eq!(cordon["spec"]["unschedulable"], true);
+}
+
+#[tokio::test]
+async fn a_denied_eviction_fails_only_its_pod() {
+    let server = api_server().await;
+    mount_node(&server, json!({})).await;
+    let kept = pod("kept", "u1", Some("ReplicaSet"));
+    let web = pod("web", "u2", Some("ReplicaSet"));
+    mount_pods(&server, vec![kept.clone(), web], vec![kept]).await;
+    eviction("kept", status(403, "Forbidden", "no"))
+        .mount(&server)
+        .await;
+    eviction("web", evicted()).mount(&server).await;
+    let connected = connect(&server).await;
+
+    let stream = drain(&connected);
+    let status = drained_until(&stream, |status| status.result.is_some()).await;
+
+    assert_eq!(
+        status.result,
+        Some(Err(DrainError::Evictions(vec![(
+            "ns/kept".into(),
+            ObjectError::Denied("no".into())
+        )])))
+    );
+    assert_eq!((status.gone, status.total), (1, 2));
+}
+
+/// A drain whose only pod is over its budget, once that shows.
+async fn blocked_drain(server: &MockServer) -> (Connected, DrainStream) {
+    mount_node(server, json!({})).await;
+    let pods = vec![pod("web", "u1", Some("ReplicaSet"))];
+    mount_pods(server, pods.clone(), pods).await;
+    eviction("web", over_budget()).mount(server).await;
+    let connected = connect(server).await;
+    let stream = drain(&connected);
+    drained_until(&stream, |status| !status.blocked.is_empty()).await;
+    (connected, stream)
+}
+
+/// Whether evictions still arrive over more than one retry.
+async fn still_evicting(server: &MockServer) -> bool {
+    let before = evictions(server).await.len();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    evictions(server).await.len() > before
+}
+
+#[tokio::test]
+async fn dropping_a_drain_stops_it() {
+    let server = api_server().await;
+    let (_connected, stream) = blocked_drain(&server).await;
+    assert!(still_evicting(&server).await);
+
+    drop(stream);
+
+    assert!(!still_evicting(&server).await);
+}
+
+#[tokio::test]
+async fn disconnecting_stops_a_drain_without_a_result() {
+    let server = api_server().await;
+    let (mut connected, stream) = blocked_drain(&server).await;
+
+    connected.sessions.disconnect("a").await;
+
+    let mut status = stream.subscribe();
+    assert!(
+        status
+            .wait_for(|status| status.result.is_some())
+            .await
+            .is_err()
+    );
+    assert!(!still_evicting(&server).await);
 }

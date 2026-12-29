@@ -41,15 +41,15 @@ use crate::{
     age::{age, freshness},
     cluster_model::{ClusterModel, ClusterModelEvent},
     columns::{
-        ComputedColumn, KindColumns, is_cronjob, is_pod, is_restartable, is_service,
-        kind_operation, kind_ref,
+        ComputedColumn, KindColumns, is_cronjob, is_node, is_pod, is_restartable, is_service,
+        kind_operations, kind_ref,
+    },
+    health::{
+        SQUARE, SQUARE_GAP, containers_text, explained, hidden_text, is_cordoned,
+        last_restart_text, recent_restarts_text, squares, status_badge, status_cell_tone,
     },
     identity::ClusterKey,
     object_dialog::Operation,
-    pod_health::{
-        SQUARE, SQUARE_GAP, containers_text, explained, hidden_text, last_restart_text,
-        recent_restarts_text, squares, status_badge, status_cell_tone,
-    },
     services::ClusterServices,
     status::{TAG_BORDER, TAG_PADDING_REMS, TAG_TEXT_REMS, Tone, tone_color},
 };
@@ -220,18 +220,32 @@ pub enum RowAction {
     Shell,
     Forward,
     Restart,
+    Cordon,
+    Uncordon,
+    Drain,
     Run,
     Edit,
     Delete,
 }
 
 impl RowAction {
+    /// A cordoned node offers Uncordon in the place of Cordon.
+    fn for_row(self, row: &Row) -> Self {
+        match self {
+            Self::Cordon if row.cells.iter().any(is_cordoned) => Self::Uncordon,
+            action => action,
+        }
+    }
+
     fn button_id(self) -> &'static str {
         match self {
             Self::Logs => "row-logs",
             Self::Shell => "row-shell",
             Self::Forward => "row-forward",
             Self::Restart => "row-restart",
+            Self::Cordon => "row-cordon",
+            Self::Uncordon => "row-uncordon",
+            Self::Drain => "row-drain",
             Self::Run => "row-run",
             Self::Edit => "row-edit",
             Self::Delete => "row-delete",
@@ -244,6 +258,9 @@ impl RowAction {
             Self::Shell => IconName::SquareTerminal,
             Self::Forward => IconName::ArrowRightLeft,
             Self::Restart => Operation::Restart.icon(),
+            Self::Cordon => Operation::Cordon.icon(),
+            Self::Uncordon => Operation::Uncordon.icon(),
+            Self::Drain => Operation::Drain.icon(),
             Self::Run => Operation::Run.icon(),
             Self::Edit => IconName::Pencil,
             Self::Delete => IconName::Trash,
@@ -256,6 +273,9 @@ impl RowAction {
             Self::Shell => t!("detail.shell").to_string(),
             Self::Forward => t!("forward.action").to_string(),
             Self::Restart => Operation::Restart.label(),
+            Self::Cordon => Operation::Cordon.label(),
+            Self::Uncordon => Operation::Uncordon.label(),
+            Self::Drain => Operation::Drain.label(),
             Self::Run => Operation::Run.label(),
             Self::Edit => t!("detail.edit").to_string(),
             Self::Delete => Operation::Delete.label(),
@@ -276,6 +296,13 @@ fn row_actions(kind: &ResourceKind) -> &'static [RowAction] {
         &[RowAction::Forward, RowAction::Edit, RowAction::Delete]
     } else if is_restartable(kind) {
         &[RowAction::Restart, RowAction::Edit, RowAction::Delete]
+    } else if is_node(kind) {
+        &[
+            RowAction::Cordon,
+            RowAction::Drain,
+            RowAction::Edit,
+            RowAction::Delete,
+        ]
     } else if is_cronjob(kind) {
         &[RowAction::Run, RowAction::Edit, RowAction::Delete]
     } else {
@@ -373,6 +400,18 @@ fn render_restarts(row_ix: usize, col_ix: usize, restarts: &Restarts, cx: &App) 
     }
 }
 
+/// An amount in a readable unit, with the exact value on hover.
+fn render_quantity(row_ix: usize, col_ix: usize, exact: &str, readable: String) -> AnyElement {
+    let id = SharedString::from(format!("quantity-{row_ix}:{col_ix}"));
+    explained(id, exact.to_owned())
+        .w_full()
+        .overflow_hidden()
+        .text_ellipsis()
+        .child(readable)
+        .test_support()
+        .into_any_element()
+}
+
 type NamespacePicker = ComboboxState<SearchableVec<String>>;
 
 /// A computed value and the row it was computed for. A change replaces the row,
@@ -465,7 +504,8 @@ impl RowsDelegate {
     }
 
     /// What a cell shows: a time as its age, a restart count with the age of a
-    /// recent restart, and anything else as received.
+    /// recent restart, an amount in a readable unit, and anything else as
+    /// received.
     pub fn display_text(
         &self,
         row_ix: usize,
@@ -477,6 +517,11 @@ impl RowsDelegate {
             && let Some(recent) = recent_restarts_text(restarts, now)
         {
             return recent;
+        }
+        if let Some(Cell::Quantity(quantity)) = self.cell(row_ix, col_ix)
+            && let Some(readable) = quantity.readable()
+        {
+            return readable;
         }
         let text = self.cell_text(row_ix, col_ix, cx);
         if self.is_timestamp_column(col_ix) {
@@ -593,6 +638,7 @@ impl RowsDelegate {
             .children(row.into_iter().flat_map(|row| {
                 let browser = browser.clone();
                 self.actions.iter().map(move |&action| {
+                    let action = action.for_row(&row);
                     let (browser, row) = (browser.clone(), row.clone());
                     Button::new((action.button_id(), row_ix))
                         .cursor_pointer()
@@ -843,6 +889,11 @@ impl TableDelegate for RowsDelegate {
                     Some(Cell::Restarts(restarts)) => {
                         return render_restarts(row_ix, col_ix, restarts, cx);
                     }
+                    Some(Cell::Quantity(quantity)) => {
+                        if let Some(readable) = quantity.readable() {
+                            return render_quantity(row_ix, col_ix, &quantity.text, readable);
+                        }
+                    }
                     Some(cell) if self.is_status_column(col_ix) && *cell != Cell::Empty => {
                         let id = SharedString::from(format!("issues-{row_ix}:{col_ix}"));
                         return status_badge(id, cell);
@@ -891,6 +942,7 @@ impl TableDelegate for RowsDelegate {
             return menu;
         };
         self.actions.iter().fold(menu, |menu, &action| {
+            let action = action.for_row(&row);
             let (browser, row) = (self.browser.clone(), row.clone());
             menu.item(
                 PopupMenuItem::new(action.label())
@@ -1386,6 +1438,9 @@ impl ResourceBrowser {
             RowAction::Edit => BrowserEvent::Edit(target),
             RowAction::Restart => BrowserEvent::Confirm(Operation::Restart, vec![target]),
             RowAction::Run => BrowserEvent::Confirm(Operation::Run, vec![target]),
+            RowAction::Cordon => BrowserEvent::Confirm(Operation::Cordon, vec![target]),
+            RowAction::Uncordon => BrowserEvent::Confirm(Operation::Uncordon, vec![target]),
+            RowAction::Drain => BrowserEvent::Confirm(Operation::Drain, vec![target]),
             RowAction::Delete => BrowserEvent::Confirm(Operation::Delete, vec![target]),
         });
     }
@@ -1785,9 +1840,16 @@ impl Render for ResourceBrowser {
                                 .child(t!("browser.checked", count = checked).to_string())
                                 .test_support(),
                         )
-                        .children(kind_operation(&self.kind).map(|operation| {
+                        .children(kind_operations(&self.kind).iter().map(|&operation| {
                             let (id, label) = match operation {
                                 Operation::Run => ("run-checked", t!("browser.run_checked")),
+                                Operation::Cordon => {
+                                    ("cordon-checked", t!("browser.cordon_checked"))
+                                }
+                                Operation::Uncordon => {
+                                    ("uncordon-checked", t!("browser.uncordon_checked"))
+                                }
+                                Operation::Drain => ("drain-checked", t!("browser.drain_checked")),
                                 _ => ("restart-checked", t!("browser.restart_checked")),
                             };
                             Button::new(id)

@@ -1,8 +1,10 @@
 {
   "Access control": "[Àççéšš çöñţröl~~~~]",
   "Address type": "[Àddréšš ţýpé~~~]",
+  "CPU": "[ÇPÛ]",
   "Capacity": "[Çàpàçîţý~~]",
   "Class": "[Çlàšš~]",
+  "Cluster": "[Çlûšţér~~]",
   "Cluster IP": "[Çlûšţér ÎP~~~]",
   "ClusterRoleBindings": "[ÇlûšţérRöléBîñdîñgš~~~~~]",
   "ClusterRoles": "[ÇlûšţérRöléš~~~]",
@@ -18,11 +20,14 @@
   "Host": "[Höšţ~]",
   "IP": "[ÎP]",
   "Ingresses": "[Îñgréššéš~~]",
+  "Internal IP": "[Îñţérñàl ÎP~~~]",
   "Jobs": "[Jöbš~]",
   "Last run": "[Làšţ rûñ~~]",
+  "Memory": "[Mémörý~]",
   "Network": "[Ñéţwörk~~]",
   "NetworkPolicies": "[ÑéţwörkPölîçîéš~~~~]",
   "Node": "[Ñödé~]",
+  "Nodes": "[Ñödéš~]",
   "PersistentVolumeClaims": "[PéršîšţéñţVölûméÇlàîmš~~~~~~]",
   "PersistentVolumes": "[PéršîšţéñţVölûméš~~~~~]",
   "Pods": "[Pödš~]",
@@ -46,6 +51,7 @@
   "Suspended": "[Šûšpéñdéd~~]",
   "Type": "[Ţýpé~]",
   "Updated": "[Ûpdàţéd~~]",
+  "Version": "[Véršîöñ~~]",
   "Volume": "[Völûmé~]",
   "Workloads": "[Wörklöàdš~~]"
 }

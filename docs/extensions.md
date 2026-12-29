@@ -123,6 +123,10 @@ On pods, a status column also takes the color of the pod's worst problem, such a
 
 `ColumnSource::PodContainers` shows one square per container of a pod, colored by its state. `ColumnSource::PodRestarts` shows the pod's restarts over all its containers, and how long ago the last one was if it is recent. Both take no fields, sort and filter like any other column, and need contract 1.4. They work only on pods: on any other kind the host skips the column and logs why.
 
+`ColumnSource::NodeStatus` shows whether a node is ready and accepts pods, with its problems on hover, and `ColumnSource::NodeRoles` lists the roles its labels name. Both take no fields and work only on nodes.
+
+Use `ColumnSource::Quantity` for a path to an amount of a resource, such as `.status.capacity.memory`. The host sorts it by amount, and shows an amount in a binary unit in a readable form, such as `31.1Gi`, with the value as received on hover. These three need contract 1.5.
+
 Use `ColumnSource::Computed` only when a value needs your logic. The host requests visible rows in batches with `ExtensionRequest::ComputeColumn`, and shows a placeholder until your answer arrives. Return one cell per target, in order.
 
 ## Declarative UI

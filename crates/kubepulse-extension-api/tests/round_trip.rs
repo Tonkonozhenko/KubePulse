@@ -86,6 +86,26 @@ fn manifest() -> Manifest {
                     source: ColumnSource::PodRestarts,
                 },
                 ColumnContribution {
+                    id: "n".into(),
+                    title: "N".into(),
+                    kind: KindRef::new("", "Node"),
+                    source: ColumnSource::NodeStatus,
+                },
+                ColumnContribution {
+                    id: "o".into(),
+                    title: "O".into(),
+                    kind: KindRef::new("", "Node"),
+                    source: ColumnSource::NodeRoles,
+                },
+                ColumnContribution {
+                    id: "q".into(),
+                    title: "Q".into(),
+                    kind: KindRef::new("", "Node"),
+                    source: ColumnSource::Quantity {
+                        path: ".status.capacity.memory".into(),
+                    },
+                },
+                ColumnContribution {
                     id: "d".into(),
                     title: "D".into(),
                     kind: kind(),

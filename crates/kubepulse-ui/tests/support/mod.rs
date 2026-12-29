@@ -10,10 +10,10 @@ use std::{
 
 use gpui_kit::VisualTestContext;
 use kubepulse_cluster::{
-    ClusterEntry, ConnectionState, EventRecord, ExecFeed, ExecRequest, ExecSize, ExecStream,
-    ForwardFailure, ForwardFeed, ForwardRequest, ForwardState, LogBuffer, LogFeed, LogRequest,
-    LogStream, ObjectError, ObjectTarget, PortForward, RawObject, ResourceKind, UpdateAccess,
-    WatchEvent, WriteMode, bind_local, forward_channel,
+    ClusterEntry, ConnectionState, DrainOptions, DrainStatus, DrainStream, EventRecord, ExecFeed,
+    ExecRequest, ExecSize, ExecStream, ForwardFailure, ForwardFeed, ForwardRequest, ForwardState,
+    LogBuffer, LogFeed, LogRequest, LogStream, ObjectError, ObjectTarget, PortForward, RawObject,
+    ResourceKind, UpdateAccess, WatchEvent, WriteMode, bind_local, drain_channel, forward_channel,
 };
 use kubepulse_extension_api::{ExtensionRequest, ExtensionResponse, KindRef, UiNode};
 use kubepulse_extension_host::{CallError, ContributionSet};
@@ -165,6 +165,10 @@ pub struct FakeServices {
     pub deleted: Mutex<Vec<ObjectTarget>>,
     pub restarted: Mutex<Vec<ObjectTarget>>,
     pub ran: Mutex<Vec<ObjectTarget>>,
+    pub cordoned: Mutex<Vec<ObjectTarget>>,
+    pub uncordoned: Mutex<Vec<ObjectTarget>>,
+    /// One per started drain, oldest first.
+    pub drains: Mutex<Vec<(ObjectTarget, DrainOptions, watch::Sender<DrainStatus>)>>,
     /// How deleting, restarting, or running the object of this name fails.
     pub action_errors: Mutex<HashMap<String, ObjectError>>,
     /// Holds delete, restart, and run replies back until it has permits.
@@ -232,6 +236,9 @@ impl FakeServices {
             deleted: Mutex::default(),
             restarted: Mutex::default(),
             ran: Mutex::default(),
+            cordoned: Mutex::default(),
+            uncordoned: Mutex::default(),
+            drains: Mutex::default(),
             action_errors: Mutex::default(),
             action_gate: Mutex::default(),
             writes: Mutex::default(),
@@ -336,6 +343,26 @@ impl ClusterServices for FakeServices {
 
     fn restart_object(&self, _: &str, target: ObjectTarget) -> Reply<()> {
         self.act(target, &self.restarted, ())
+    }
+
+    fn set_unschedulable(&self, _: &str, target: ObjectTarget, unschedulable: bool) -> Reply<()> {
+        let record = if unschedulable {
+            &self.cordoned
+        } else {
+            &self.uncordoned
+        };
+        self.act(target, record, ())
+    }
+
+    fn drain_node(
+        &self,
+        _: &str,
+        target: ObjectTarget,
+        options: DrainOptions,
+    ) -> Option<DrainStream> {
+        let (feed, stream) = drain_channel();
+        self.drains.lock().unwrap().push((target, options, feed));
+        Some(stream)
     }
 
     fn run_cronjob(&self, _: &str, target: ObjectTarget) -> Reply<String> {

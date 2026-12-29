@@ -133,6 +133,16 @@ pub enum ColumnSource {
     /// A pod's restarts over its containers, and how recent the last one was.
     /// Only for pods. The host evaluates it without calling the extension.
     PodRestarts,
+    /// Whether a node is ready and accepts pods. Only for nodes. The host
+    /// evaluates it without calling the extension.
+    NodeStatus,
+    /// The roles a node's labels name. Only for nodes. The host evaluates it
+    /// without calling the extension.
+    NodeRoles,
+    /// A path to a resource quantity, such as `500m` or `16Gi`. The host sorts it
+    /// by amount and shows binary units in a readable form, without calling the
+    /// extension.
+    Quantity { path: String },
     /// Requested from the extension for visible rows only, with
     /// [`ExtensionRequest::ComputeColumn`](crate::ExtensionRequest::ComputeColumn).
     Computed,

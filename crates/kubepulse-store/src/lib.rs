@@ -1,5 +1,7 @@
 //! Per-cluster resource cache, row projection, and sorted and filtered views.
 
+pub mod health;
+pub mod node;
 pub mod pod;
 pub mod query;
 pub mod row;

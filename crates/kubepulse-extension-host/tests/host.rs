@@ -548,7 +548,7 @@ async fn an_incompatible_manifest_is_refused_with_a_clear_message() {
     };
     assert_eq!(
         reason,
-        "built for contract 2.0, but this application provides 1.4"
+        "built for contract 2.0, but this application provides 1.5"
     );
     assert!(contributed(&host).is_empty());
     assert_eq!(
@@ -560,7 +560,7 @@ async fn an_incompatible_manifest_is_refused_with_a_clear_message() {
 
 #[tokio::test]
 async fn an_extension_built_for_an_earlier_minor_contract_loads() {
-    let earlier = ContractVersion { major: 1, minor: 3 };
+    let earlier = ContractVersion { major: 1, minor: 4 };
     let (host, _) = host_with(vec![TestExtension::new(Manifest {
         contract: earlier,
         ..manifest("a")
@@ -729,7 +729,7 @@ async fn a_newer_minor_contract_is_refused_by_an_older_host() {
     };
     assert_eq!(
         reason,
-        "built for contract 1.4, but this application provides 1.0"
+        "built for contract 1.5, but this application provides 1.0"
     );
 }
 

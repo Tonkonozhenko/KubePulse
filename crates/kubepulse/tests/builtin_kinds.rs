@@ -95,7 +95,7 @@ fn the_navigation_groups_every_built_in_kind_by_category() {
     let host = host();
     let contributions = host.contributions().borrow().clone();
     let served = served_kinds();
-    assert_eq!(served.len(), 21);
+    assert_eq!(served.len(), 22);
 
     let groups = navigation(&served, &contributions);
 
@@ -103,6 +103,7 @@ fn the_navigation_groups_every_built_in_kind_by_category() {
     assert_eq!(
         names,
         [
+            "Cluster",
             "Workloads",
             "Network",
             "Config",
@@ -131,10 +132,18 @@ async fn each_built_in_kind_lists_with_its_default_columns() {
             let mut object = json!({});
             for column in &declared {
                 let path = match &column.source {
-                    ColumnSource::Path { path } => path,
+                    ColumnSource::Path { path } if path.contains("InternalIP") => {
+                        object["status"]["addresses"] =
+                            json!([{"type": "InternalIP", "address": "shown"}]);
+                        continue;
+                    }
+                    ColumnSource::Path { path } | ColumnSource::Quantity { path } => path,
                     ColumnSource::Status { paths } => paths.last().expect("a status path"),
-                    // Read from the whole pod, which this object does not have.
-                    ColumnSource::PodContainers | ColumnSource::PodRestarts => continue,
+                    // Read from the whole object, which this one does not have.
+                    ColumnSource::PodContainers
+                    | ColumnSource::PodRestarts
+                    | ColumnSource::NodeStatus
+                    | ColumnSource::NodeRoles => continue,
                     ColumnSource::Computed => panic!("{} is not declarative", column.id),
                 };
                 fill(&mut object, path, "shown");
@@ -168,7 +177,8 @@ async fn each_built_in_kind_lists_with_its_default_columns() {
             assert_eq!(cells.len(), declared.len() + 1, "{}", view.title);
             for (column, cell) in declared.iter().zip(cells.iter()) {
                 let expected = match column.source {
-                    ColumnSource::PodContainers => Cell::Empty,
+                    ColumnSource::PodContainers | ColumnSource::NodeRoles => Cell::Empty,
+                    ColumnSource::NodeStatus => Cell::Text("Unknown".into()),
                     ColumnSource::PodRestarts => Cell::Number(0),
                     _ => Cell::Text("shown".into()),
                 };

@@ -5,11 +5,15 @@
 use std::{borrow::Cow, cmp::Ordering, sync::Arc};
 
 use internment::ArcIntern;
-use kubepulse_cluster::RawObject;
+use kubepulse_cluster::{Quantity, RawObject};
 use serde_json::Value;
 use serde_json_path::JsonPath;
 
-use crate::pod::{self, ContainerState, Health, Issue};
+use crate::{
+    health::{Health, Issue},
+    node,
+    pod::{self, ContainerState},
+};
 
 pub type Symbol = ArcIntern<str>;
 
@@ -29,6 +33,9 @@ enum Source {
     PodStatus(Vec<JsonPath>),
     PodContainers,
     PodRestarts,
+    NodeStatus,
+    NodeRoles,
+    Quantity(JsonPath),
 }
 
 #[derive(Debug)]
@@ -42,14 +49,12 @@ impl std::fmt::Display for ColumnError {
 
 impl std::error::Error for ColumnError {}
 
+fn parse_path(path: &str) -> Result<JsonPath, ColumnError> {
+    JsonPath::parse(&format!("${path}")).map_err(|_| ColumnError(path.to_owned()))
+}
+
 fn parse_paths(paths: &[impl AsRef<str>]) -> Result<Vec<JsonPath>, ColumnError> {
-    paths
-        .iter()
-        .map(|path| {
-            let path = path.as_ref();
-            JsonPath::parse(&format!("${path}")).map_err(|_| ColumnError(path.to_owned()))
-        })
-        .collect()
+    paths.iter().map(|path| parse_path(path.as_ref())).collect()
 }
 
 fn first_value(paths: &[JsonPath], object: &Value) -> Cell {
@@ -85,6 +90,18 @@ impl ColumnSpec {
         Self::from_source(id, Source::PodRestarts)
     }
 
+    pub fn node_status(id: &str) -> Self {
+        Self::from_source(id, Source::NodeStatus)
+    }
+
+    pub fn node_roles(id: &str) -> Self {
+        Self::from_source(id, Source::NodeRoles)
+    }
+
+    pub fn quantity(id: &str, path: &str) -> Result<Self, ColumnError> {
+        Ok(Self::from_source(id, Source::Quantity(parse_path(path)?)))
+    }
+
     fn from_source(id: &str, source: Source) -> Self {
         Self {
             id: id.into(),
@@ -108,6 +125,9 @@ impl ColumnSpec {
             }
             Source::PodContainers => Cell::containers(object),
             Source::PodRestarts => Cell::restarts(object),
+            Source::NodeStatus => node::status(object),
+            Source::NodeRoles => node::roles(object),
+            Source::Quantity(path) => Cell::quantity(path.query(object).first()),
         }
     }
 }
@@ -178,6 +198,7 @@ pub enum Cell {
     Flagged(ArcIntern<Flagged>),
     Containers(ArcIntern<Containers>),
     Restarts(Box<Restarts>),
+    Quantity(Box<Quantity>),
 }
 
 impl Cell {
@@ -189,6 +210,14 @@ impl Cell {
                 number.as_i64().map_or(Self::Empty, Self::Number)
             }
             Some(other) => Self::Text(other.to_string().into()),
+        }
+    }
+
+    /// Text that is not a quantity stays text.
+    fn quantity(value: Option<&Value>) -> Self {
+        match value.and_then(Value::as_str).and_then(Quantity::parse) {
+            Some(quantity) => Self::Quantity(Box::new(quantity)),
+            None => Self::from_value(value),
         }
     }
 
@@ -241,6 +270,7 @@ impl Cell {
             Self::Flagged(flagged) => Cow::Borrowed(&flagged.text),
             Self::Containers(containers) => containers.summary().into(),
             Self::Restarts(restarts) => restarts.total.to_string().into(),
+            Self::Quantity(quantity) => Cow::Borrowed(&quantity.text),
         }
     }
 
@@ -254,6 +284,9 @@ impl Cell {
                 .iter()
                 .filter_map(|container| container.reason.as_deref())
                 .any(contains),
+            Self::Quantity(quantity) => {
+                contains(&quantity.text) || quantity.readable().is_some_and(|text| contains(&text))
+            }
             _ => contains(&self.text()),
         }
     }
@@ -266,19 +299,21 @@ impl Cell {
         }
     }
 
-    /// Sorts numbers as numbers, containers by health, and the rest as text.
+    /// Sorts numbers and quantities by amount, containers by health, and the rest as text.
     /// Unlike values sort by kind, with empty cells first.
     pub fn compare(&self, other: &Self) -> Ordering {
         fn rank(cell: &Cell) -> u8 {
             match cell {
                 Cell::Empty => 0,
                 Cell::Number(_) | Cell::Restarts(_) => 1,
-                Cell::Containers(_) => 2,
-                Cell::Text(_) | Cell::Flagged(_) => 3,
+                Cell::Quantity(_) => 2,
+                Cell::Containers(_) => 3,
+                Cell::Text(_) | Cell::Flagged(_) => 4,
             }
         }
         match (self, other) {
             (Self::Containers(a), Self::Containers(b)) => a.severity().cmp(&b.severity()),
+            (Self::Quantity(a), Self::Quantity(b)) => a.compare(b),
             (a, b) => match (a.number(), b.number()) {
                 (Some(a), Some(b)) => a.cmp(&b),
                 _ => rank(a).cmp(&rank(b)).then_with(|| a.text().cmp(&b.text())),
@@ -541,5 +576,19 @@ mod tests {
         );
         let cell = ColumnSpec::pod_containers("c").evaluate(&pod);
         assert_eq!(cell.text(), "1/2");
+    }
+
+    #[test]
+    fn a_quantity_copies_as_received_and_filters_by_either_form() {
+        let column = ColumnSpec::quantity("c", ".memory").unwrap();
+        let cell = column.evaluate(&json!({"memory": "32617988Ki"}));
+        assert_eq!(cell.text(), "32617988Ki");
+        for text in ["32617988Ki", "31.1Gi"] {
+            assert!(cell.matches(|shown| shown == text), "{text}");
+        }
+        assert_eq!(
+            column.evaluate(&json!({"memory": "lots"})),
+            Cell::Text("lots".into())
+        );
     }
 }

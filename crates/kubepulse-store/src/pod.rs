@@ -4,16 +4,10 @@
 
 use serde_json::Value;
 
-use crate::row::Symbol;
-
-/// Ordered by severity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Health {
-    Neutral,
-    Good,
-    Attention,
-    Failing,
-}
+use crate::{
+    health::{Cause, Health, Issue, items, symbol},
+    row::Symbol,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContainerKind {
@@ -67,36 +61,6 @@ pub struct Container {
 pub enum Probe {
     Startup,
     Readiness,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Cause {
-    Deleting,
-    CannotStart,
-    Exited(i64),
-    ProbeNotPassed(Probe),
-    ReadinessGate,
-    Unschedulable,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Issue {
-    pub severity: Health,
-    pub cause: Cause,
-    pub container: Option<Symbol>,
-    /// The cluster's reason or message.
-    pub detail: Option<Symbol>,
-}
-
-fn symbol(value: &Value) -> Option<Symbol> {
-    value
-        .as_str()
-        .filter(|text| !text.is_empty())
-        .map(Symbol::from)
-}
-
-fn items(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
 }
 
 fn termination(state: &Value) -> Option<Termination> {

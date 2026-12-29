@@ -45,6 +45,10 @@ pub fn is_service(kind: &ResourceKind) -> bool {
     kind.group.is_empty() && kind.kind == "Service"
 }
 
+pub fn is_node(kind: &ResourceKind) -> bool {
+    kind.group.is_empty() && kind.kind == "Node"
+}
+
 pub fn is_pod(kind: &ResourceKind) -> bool {
     kind.group.is_empty() && kind.kind == "Pod"
 }
@@ -62,14 +66,16 @@ pub fn is_cronjob(kind: &ResourceKind) -> bool {
     kind.group == "batch" && kind.kind == "CronJob"
 }
 
-/// The operation, besides deleting, that this kind offers on its objects.
-pub fn kind_operation(kind: &ResourceKind) -> Option<Operation> {
+/// The operations, besides deleting, that this kind offers on its objects.
+pub fn kind_operations(kind: &ResourceKind) -> &'static [Operation] {
     if is_restartable(kind) {
-        Some(Operation::Restart)
+        &[Operation::Restart]
     } else if is_cronjob(kind) {
-        Some(Operation::Run)
+        &[Operation::Run]
+    } else if is_node(kind) {
+        &[Operation::Cordon, Operation::Uncordon, Operation::Drain]
     } else {
-        None
+        &[]
     }
 }
 
@@ -140,6 +146,30 @@ pub fn columns_for(kind: &ResourceKind, contributions: &ContributionSet) -> Kind
                         kind = %kind.kind,
                         "skipping column, which is only for pods"
                     );
+                }
+                ColumnSource::NodeStatus | ColumnSource::NodeRoles if !is_node(kind) => {
+                    tracing::warn!(
+                        column = %column.id,
+                        kind = %kind.kind,
+                        "skipping column, which is only for nodes"
+                    );
+                }
+                ColumnSource::NodeStatus => {
+                    let spec = Ok(ColumnSpec::node_status(&column.id));
+                    columns
+                        .declared
+                        .extend(declared(&column.title, spec).map(|column| ColumnDef {
+                            status: true,
+                            ..column
+                        }));
+                }
+                ColumnSource::NodeRoles => {
+                    let spec = Ok(ColumnSpec::node_roles(&column.id));
+                    columns.declared.extend(declared(&column.title, spec));
+                }
+                ColumnSource::Quantity { path } => {
+                    let spec = ColumnSpec::quantity(&column.id, path);
+                    columns.declared.extend(declared(&column.title, spec));
                 }
                 ColumnSource::PodContainers => {
                     let spec = Ok(ColumnSpec::pod_containers(&column.id));
@@ -408,6 +438,42 @@ mod tests {
     }
 
     #[test]
+    fn node_columns_are_skipped_on_any_other_kind() {
+        let columns = |name: &str| {
+            let column = |id: &str, source| ColumnContribution {
+                id: id.to_lowercase(),
+                title: id.into(),
+                kind: KindRef::new("", name),
+                source,
+            };
+            let quantity = ColumnSource::Quantity {
+                path: ".amount".into(),
+            };
+            columns_for(
+                &kind("", name, vec![]),
+                &set(Contributions {
+                    columns: vec![
+                        column("Status", ColumnSource::NodeStatus),
+                        column("Roles", ColumnSource::NodeRoles),
+                        column("Amount", quantity),
+                    ],
+                    ..Default::default()
+                }),
+            )
+        };
+        assert_eq!(
+            status_flags(&columns("Node")),
+            [
+                ("Status", true),
+                ("Roles", false),
+                ("Amount", false),
+                ("Created", false)
+            ]
+        );
+        assert_eq!(titles(&columns("Service")), ["Amount", "Created"]);
+    }
+
+    #[test]
     fn extension_columns_apply_to_their_kind_and_invalid_paths_are_skipped() {
         let columns = columns_for(&kind("", "Pod", vec![]), &set(pods()));
         assert_eq!(titles(&columns), ["Status", "Created"]);
@@ -564,14 +630,14 @@ mod tests {
     fn only_apps_workloads_restart_and_only_batch_cronjobs_run() {
         for name in ["Deployment", "StatefulSet", "DaemonSet"] {
             assert_eq!(
-                kind_operation(&kind("apps", name, vec![])),
-                Some(Operation::Restart),
+                kind_operations(&kind("apps", name, vec![])),
+                [Operation::Restart],
                 "{name}"
             );
         }
         assert_eq!(
-            kind_operation(&kind("batch", "CronJob", vec![])),
-            Some(Operation::Run)
+            kind_operations(&kind("batch", "CronJob", vec![])),
+            [Operation::Run]
         );
         for (group, name) in [
             ("", "Pod"),
@@ -581,8 +647,8 @@ mod tests {
             ("example.com", "CronJob"),
         ] {
             assert_eq!(
-                kind_operation(&kind(group, name, vec![])),
-                None,
+                kind_operations(&kind(group, name, vec![])),
+                [],
                 "{group}/{name}"
             );
         }
