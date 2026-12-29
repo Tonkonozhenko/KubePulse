@@ -193,13 +193,13 @@ fn main() {
         let (commands, _) = mpsc::unbounded_channel();
         let model = cx.new(|cx| ClusterModel::new(state, commands, IdentityStore::default(), cx));
         let key = ClusterKey::new(CONTEXT, None);
-        let (_, browser) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let opening = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             ResourceBrowser::open(&key, pod_kind(), columns, model, services, window, cx)
                 .expect("the store is open")
-        })
-        .expect("open the window");
+        });
 
         cx.spawn(async move |cx| {
+            let (_, browser) = opening.await.expect("open the window");
             let started = Instant::now();
             let mut closed_at = None;
             let mut released_after = None;

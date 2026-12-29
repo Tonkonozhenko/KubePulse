@@ -151,6 +151,7 @@ pub struct ObjectDialog {
     name_matches: bool,
     on_done: OnDone,
     list: UniformListScrollHandle,
+    focus: FocusHandle,
     _subscription: Subscription,
 }
 
@@ -206,15 +207,22 @@ impl ObjectDialog {
                 name_matches: false,
                 on_done: Rc::new(on_done),
                 list: UniformListScrollHandle::new(),
+                focus: cx.focus_handle(),
                 _subscription: subscription,
             }
         });
-        let focus_input = Cell::new(protected);
+        let initial_focus = Cell::new(true);
         let shown = view.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
-            if focus_input.replace(false) {
-                let input = shown.read(cx).typed_name.clone();
-                input.focus_handle(cx).focus(window, cx);
+            // Without this the first button takes focus, and Enter would press it.
+            if initial_focus.replace(false) {
+                let view = shown.read(cx);
+                let focus = if protected {
+                    view.typed_name.focus_handle(cx)
+                } else {
+                    view.focus.clone()
+                };
+                focus.focus(window, cx);
             }
             shown.update(cx, |view, cx| view.dialog(dialog, cx))
         });
@@ -417,6 +425,7 @@ impl ObjectDialog {
             .child(
                 div()
                     .id("object-confirmation")
+                    .track_focus(&self.focus)
                     .flex()
                     .flex_col()
                     .gap_2()

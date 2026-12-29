@@ -114,13 +114,12 @@ fn window<'a>(
     config: Option<ConfigPaths>,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let model = model.clone();
-    let (handle, workspace) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspace::new(model, config, window, cx))
-            })
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new(model, config, window, cx))
         })
-        .unwrap();
+    });
+    let (handle, workspace) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(handle, cx).into_mut();
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
     cx.run_until_parked();

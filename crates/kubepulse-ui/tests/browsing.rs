@@ -98,13 +98,12 @@ fn harness(
     });
     let shared = model.clone();
     // The real window root, which is what shows dialogs.
-    let (window, workspace) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspace::new(shared, None, window, cx))
-            })
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new(shared, None, window, cx))
         })
-        .unwrap();
+    });
+    let (window, workspace) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(1000.)));
     cx.run_until_parked();
@@ -468,7 +467,7 @@ fn the_selection_follows_its_object_as_rows_arrive_above_it(cx: &mut TestAppCont
     let (mut harness, source) = selectable(cx);
     harness.cx.update(|window, cx| window.render_frame(cx));
 
-    harness.click("table-cell-3:2".into());
+    harness.click_at(cell(3, 2));
     let browser = harness.browser();
     let selected = harness
         .cx
@@ -505,7 +504,7 @@ fn the_selection_survives_scrolling_away_while_rows_change(cx: &mut TestAppConte
     let (mut harness, source) = selectable(cx);
     harness.cx.update(|window, cx| window.render_frame(cx));
 
-    harness.click("table-cell-3:2".into());
+    harness.click_at(cell(3, 2));
     let browser = harness.browser();
     let selected = harness
         .cx
@@ -838,7 +837,7 @@ fn opening_a_deployment_owned_pod_shows_its_details_and_events(cx: &mut TestAppC
     harness.wait_for_rows(1);
     harness.cx.update(|window, cx| window.render_frame(cx));
 
-    harness.click("table-cell-0:2".into());
+    harness.click_at(cell(0, 2));
     harness.wait_for_detail();
 
     let detail = harness.detail().unwrap();
@@ -1008,6 +1007,11 @@ fn deletable(cx: &mut TestAppContext, protected: bool) -> (Harness<'_>, Arc<Fake
 
 fn deletions(services: &FakeServices) -> Vec<ObjectTarget> {
     services.deleted.lock().unwrap().clone()
+}
+
+/// The id the kit gives a body cell.
+fn cell(row: u64, column: u64) -> ElementId {
+    ("table-cell", row << 32 | column).into()
 }
 
 fn dialog_open(harness: &mut Harness<'_>) -> bool {
@@ -1827,7 +1831,7 @@ fn the_right_click_menu_keeps_its_object_when_rows_move(cx: &mut TestAppContext)
     let (mut harness, services, source) = few_pods(cx, 3, false);
     harness.cx.update(|window, cx| {
         window.render_frame(cx);
-        window.right_click(SharedString::from("table-cell-1:2"), cx);
+        window.right_click(cell(1, 2), cx);
     });
     harness.cx.run_until_parked();
 
@@ -1859,7 +1863,7 @@ fn a_checkbox_toggles_its_row_and_opens_nothing(cx: &mut TestAppContext) {
     assert!(harness.checked().is_empty());
 
     harness.check(1);
-    harness.click("table-cell-3:2".into());
+    harness.click_at(cell(3, 2));
     assert!(harness.detail().is_some(), "a row click still opens it");
     assert_eq!(harness.checked(), names([1]));
 }
@@ -2168,7 +2172,7 @@ fn escape_during_deletion_starts_no_more_of_them(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn deleting_the_open_object_with_others_closes_the_panel(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 3, false);
-    harness.click("table-cell-1:2".into());
+    harness.click_at(cell(1, 2));
     harness.wait_for_detail();
     harness.click("select-all".into());
     harness.click("delete-checked".into());
@@ -2264,7 +2268,7 @@ fn the_right_click_menu_offers_restart_first(cx: &mut TestAppContext) {
     let (mut harness, services, _) = few(cx, deployment_kind(), "web", 2, false);
     harness.cx.update(|window, cx| {
         window.render_frame(cx);
-        window.right_click(SharedString::from("table-cell-1:2"), cx);
+        window.right_click(cell(1, 2), cx);
     });
     harness.cx.run_until_parked();
     harness.cx.update(|window, cx| {
@@ -2462,7 +2466,7 @@ fn the_panel_offers_neither_for_a_job(cx: &mut TestAppContext) {
 fn the_panel_closes_and_the_same_row_opens_again(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 3, false);
     harness.check(0);
-    harness.click("table-cell-1:2".into());
+    harness.click_at(cell(1, 2));
     harness.wait_for_detail();
 
     harness.click("close-detail".into());
@@ -2476,7 +2480,7 @@ fn the_panel_closes_and_the_same_row_opens_again(cx: &mut TestAppContext) {
     assert_eq!(selected_row(&browser, &mut harness), None);
     assert_eq!(harness.checked(), names([0]), "checks survive closing");
 
-    harness.click("table-cell-1:2".into());
+    harness.click_at(cell(1, 2));
     harness.wait_for_detail();
     assert!(harness.detail().is_some());
 }
@@ -2484,7 +2488,7 @@ fn the_panel_closes_and_the_same_row_opens_again(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn escape_in_the_table_closes_the_panel(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 3, false);
-    harness.click("table-cell-1:2".into());
+    harness.click_at(cell(1, 2));
     harness.wait_for_detail();
 
     harness.cx.update(|window, cx| window.press("escape", cx));
@@ -2497,7 +2501,7 @@ fn escape_in_the_table_closes_the_panel(cx: &mut TestAppContext) {
 fn escape_closes_the_panel_while_its_row_is_scrolled_away(cx: &mut TestAppContext) {
     let (mut harness, _) = selectable(cx);
     harness.cx.update(|window, cx| window.render_frame(cx));
-    harness.click("table-cell-3:2".into());
+    harness.click_at(cell(3, 2));
     harness.wait_for_detail();
     let browser = harness.browser();
 
@@ -2675,7 +2679,7 @@ fn a_pod_with_no_events_says_so(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 1, false);
     assert!(!harness.exists("no-events".into()));
 
-    harness.click("table-cell-0:2".into());
+    harness.click_at(cell(0, 2));
     harness.wait_for_detail();
 
     assert!(harness.exists("no-events".into()));

@@ -53,11 +53,19 @@ pub enum Scroll {
 }
 
 impl Scroll {
-    fn offset(&self) -> Point<Pixels> {
-        match self {
-            Self::Rows(handle) => ScrollbarHandle::offset(handle),
-            Self::Wrapped(state) => ScrollbarHandle::offset(state),
-        }
+    /// The whole content in window coordinates, for a list shown in `viewport`.
+    fn content_bounds(&self, viewport: Bounds<Pixels>) -> Bounds<Pixels> {
+        let (offset, size) = match self {
+            Self::Rows(handle) => (
+                ScrollbarHandle::offset(handle),
+                ScrollbarHandle::content_size(handle),
+            ),
+            Self::Wrapped(state) => (
+                ScrollbarHandle::offset(state),
+                ScrollbarHandle::content_size(state),
+            ),
+        };
+        Bounds::new(viewport.origin + offset, size)
     }
 }
 
@@ -70,8 +78,8 @@ struct Run {
 
 #[derive(Default)]
 pub struct Geometry {
-    bounds: Bounds<Pixels>,
-    scroll_offset: Point<Pixels>,
+    /// The top left of the scrolled content, in window coordinates.
+    content_origin: Point<Pixels>,
     /// A double or triple click, its position, and whether its start was
     /// resolved already.
     multi_click: Cell<Option<(usize, Point<Pixels>, bool)>>,
@@ -96,7 +104,7 @@ impl Geometry {
             let offset = if start_done { range.end } else { range.start };
             return Some(encode_key(run.seq, offset));
         }
-        let point = point + self.bounds.origin + self.scroll_offset;
+        let point = point + self.content_origin;
         let run = self.run_at(point)?;
         let offset = run
             .layout
@@ -178,14 +186,6 @@ impl LineText {
             geometry,
             styled: None,
         }
-    }
-}
-
-impl IntoElement for LineText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -276,14 +276,6 @@ impl SelectionArea {
     }
 }
 
-impl IntoElement for SelectionArea {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SelectionArea {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -318,19 +310,15 @@ impl Element for SelectionArea {
         window: &mut Window,
         cx: &mut App,
     ) {
-        {
-            let mut geometry = self.geometry.borrow_mut();
-            geometry.runs.clear();
-            geometry.bounds = bounds;
-        }
+        self.geometry.borrow_mut().runs.clear();
         // Drag auto-scroll measures against the hitbox's mask, so the mask is
         // the rows' own area rather than the whole tab.
         let hitbox = window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.insert_hitbox(bounds, HitboxBehavior::Normal)
         });
         self.child.prepaint(window, cx);
-        let offset = self.scroll.offset();
-        self.geometry.borrow_mut().scroll_offset = offset;
+        let content = self.scroll.content_bounds(bounds);
+        self.geometry.borrow_mut().content_origin = content.origin;
         let text_bounds = self
             .geometry
             .borrow()
@@ -339,8 +327,9 @@ impl Element for SelectionArea {
             .map(|run| run.bounds)
             .collect();
         self.selection.register(
-            TextSelectionRegistration::new(hitbox, bounds)
-                .with_scroll_offset(offset)
+            // Drag auto-scroll only starts at an edge that hides part of the
+            // registered bounds, so they cover the content, not the viewport.
+            TextSelectionRegistration::new(hitbox, content)
                 .with_text_bounds(text_bounds)
                 .with_rendered_element(&self.selection, window, cx),
             window,

@@ -107,17 +107,16 @@ fn setup(
     });
     let (requests, listening) = mpsc::unbounded_channel();
     let window_model = model.clone();
-    let (handle, workspace) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let workspace = Workspace::new(window_model, None, window, cx);
-                    workspace.listen(listening, window, cx);
-                    workspace
-                })
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| {
+                let workspace = Workspace::new(window_model, None, window, cx);
+                workspace.listen(listening, window, cx);
+                workspace
             })
         })
-        .unwrap();
+    });
+    let (handle, workspace) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(handle, cx).into_mut();
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
     cx.run_until_parked();

@@ -87,13 +87,12 @@ fn setup(cx: &mut TestAppContext, object: Value) -> (Fixture, &mut VisualTestCon
         (model, shell)
     });
     let window_model: Entity<ClusterModel> = model;
-    let (handle, workspace) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspace::new(window_model, None, window, cx))
-            })
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new(window_model, None, window, cx))
         })
-        .unwrap();
+    });
+    let (handle, workspace) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(handle, cx).into_mut();
     cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
     cx.run_until_parked();

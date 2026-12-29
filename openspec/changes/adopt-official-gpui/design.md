@@ -58,10 +58,20 @@ Tests resolve the task on the test executor. Each test file has its own copy of 
 
 The UI stack rule in `AGENTS.md` becomes: use `gpui-kit` on an exact pin, which brings the official `gpui`. Upgrade the kit in one commit of its own. Do not add `gpui` directly, and do not substitute `gpui-pre`, `gpui-ce`, or the `gpui-fast` feature. The comment in `Cargo.toml` changes to match.
 
+### D5: Keeping today's behavior
+
+Two kit changes would alter the app, so the code adapts:
+
+- A dialog now focuses its first button, so Enter would press Cancel in the object confirmation. The confirmation focuses its own text on opening instead, and Enter still does nothing.
+- Drag auto-scroll now starts only at an edge that hides part of the registered bounds. The log selection registers the bounds of its whole content rather than the viewport.
+
+Table cells also have new element ids, which only the tests use.
+
 ## Risks / Trade-offs
 
 - **`gpui` 0.3.0 and kit 1.x are weeks old** → The suite covers the UI through real windows, and the app is checked by hand. CI builds all three platforms.
 - **Rendering or input regressions on one platform** → The change is a single commit, so reverting it restores 0.9.1.
-- **New licenses in the dependency tree** → `cargo deny check licenses` must pass before anything else is done.
+- **New licenses in the dependency tree** → The kit requires `notify` 9, which always pulls in `xxhash-rust` under BSL-1.0. That license is permissive and not in the GPL family, so `deny.toml` allows it. `cargo deny check licenses` must pass before anything else is done.
 - **Table internals changed over several releases** → Column fitting and pinned columns depend on them, and `tests/browsing.rs` covers both.
 - **Upstream may slow down between releases** → The kit absorbs that, and the exact pin keeps builds stable.
+- **`gpui` 0.3.0 can crash while exiting with an NVIDIA driver** → Its atlas reclaim thread can outlive the renderer and destroy the GPU device during process exit (zed-industries/gpui#1155, open on 2026-12-29, not fixed on `main`). Accepted until a fixed release: the crash comes after the app has shut down. `startup_check` quits right after its first frame, so it reports the frame and then crashes on an affected machine.

@@ -23,7 +23,7 @@ The project does not use `gpui-ce`, so there is nothing to remove for it. One sn
 
 ## Impact
 
-- `Cargo.toml`, `Cargo.lock`, and `assets/third-party-notices.txt`.
+- `Cargo.toml`, `Cargo.lock`, `deny.toml` and `about.toml` (BSL-1.0 is allowed), and `assets/third-party-notices.txt`.
 - `crates/kubepulse-ui`: `app.rs`, `log_selection.rs`, `examples/soak.rs`, dialog call sites if they need it, and the window setup in seven test files.
 - `AGENTS.md`: the UI stack constraint.
 - Small behavior changes that come with the kit: pasting several lines into a single-line input joins them with spaces, a read-only input drops its undo history, and moving focus by keyboard scrolls the focused control into view.

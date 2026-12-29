@@ -128,7 +128,7 @@ pub fn run_with(options: RunOptions) {
                 icon: Some(window_icon()),
                 ..Default::default()
             };
-            gpui_kit::open_window(window_options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(window_options, cx, move |window, cx| {
                 if let Some(report) = on_first_frame.take() {
                     // Frame callbacks run before the draw, and a task queued here
                     // runs right after it.
@@ -145,8 +145,14 @@ pub fn run_with(options: RunOptions) {
                     workspace.listen(host_requests, window, cx);
                     workspace
                 })
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    tracing::error!(%error, "failed to open the window");
+                    cx.update(|cx| cx.quit());
+                }
             })
-            .expect("failed to open window");
+            .detach();
         });
 }
 

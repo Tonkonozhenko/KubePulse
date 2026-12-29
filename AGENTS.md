@@ -86,7 +86,7 @@ These rules hold the design together:
 - **Dependencies:** no GPL-family dependencies. That rules out reusing the code editor from gpui's parent project.
 - **Reuse:** prefer good open-source libraries with compatible licenses over writing our own. Build something only when no suitable library exists.
 - **Feasibility gate:** deferred. Skip the feasibility testing in task group 2 for now and do not treat it as blocking feature work.
-- **UI stack:** use `gpui-kit` on an exact `gpui-pre` pin. Upgrade the kit and all snapshot crates together in one commit, because any snapshot can break the API. Do not substitute `gpui` or `gpui-ce`.
+- **UI stack:** use `gpui-kit` on an exact pin, which brings the official `gpui`. Upgrade the kit in one commit of its own, because its minor releases can break the re-exported API. Do not add `gpui` directly, and do not substitute `gpui-pre`, `gpui-ce`, or the `gpui-fast` feature.
 - **No phoning home:** no license keys, activation, or telemetry.
 - **Platforms:** Linux (Wayland and X11), macOS, and Windows must have the same features.
 - **Cluster testing:** run every test that needs a cluster in the separate `kubepulse-e2e` minikube profile. Never test against a context from the default kubeconfig, because those can be work or production clusters.
