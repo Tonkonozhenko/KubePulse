@@ -10,7 +10,7 @@ The system SHALL discover resource kinds from the cluster's API and offer a view
 
 #### Scenario: Built-in resource kinds
 - **WHEN** the user connects to a cluster
-- **THEN** the navigation lists the workload, network, config, storage, and access-control kinds the cluster serves
+- **THEN** the navigation lists the cluster, workload, network, config, storage, and access-control kinds the cluster serves
 
 #### Scenario: Custom resource kind
 - **WHEN** a cluster serves a custom resource kind
@@ -235,6 +235,10 @@ Every table SHALL show an actions column pinned to its right edge, and the same 
 #### Scenario: Actions on a CronJob
 - **WHEN** the user views a CronJobs table
 - **THEN** each row offers Run now, Edit, and Delete
+
+#### Scenario: Actions on a node
+- **WHEN** the user views the Nodes table
+- **THEN** each row offers Cordon or Uncordon, Drain, Edit, and Delete
 
 #### Scenario: Actions on another kind
 - **WHEN** the user views a table of any other kind

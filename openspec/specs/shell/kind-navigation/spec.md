@@ -21,7 +21,7 @@ The sidebar SHALL list the kinds a connected cluster serves in named, collapsibl
 
 #### Scenario: Built-in groups
 - **WHEN** the user selects a connected cluster
-- **THEN** the sidebar shows Workloads, Network, Config, Storage, and Access control in that order, each listing only the kinds the cluster serves
+- **THEN** the sidebar shows Cluster, Workloads, Network, Config, Storage, and Access control in that order, each listing only the kinds the cluster serves
 
 #### Scenario: Empty group
 - **WHEN** a cluster serves none of a group's kinds
