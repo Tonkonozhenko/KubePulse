@@ -2,7 +2,7 @@
 //! hidden until revealed, and deleting, restarting, or running always names the
 //! target first.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 use base64::Engine as _;
 use gpui_kit::{
@@ -23,6 +23,10 @@ use kubepulse_cluster::{EventRecord, ObjectTarget, ResourceKind};
 use kubepulse_extension_api::{
     ClusterRef, DetailTabContribution, ExtensionRequest, ExtensionResponse, ObjectRef, UiNode,
 };
+use kubepulse_store::{
+    Cell,
+    pod::{Container, ContainerKind, containers},
+};
 use serde_json::Value;
 
 use rust_i18n::t;
@@ -33,9 +37,9 @@ use crate::{
     declarative::{DeclarativeView, FormSubmitted},
     identity::ClusterKey,
     object_dialog::Operation,
-    resource_browser::cell_text,
+    pod_health::{health_tone, state_text, status_badge, status_cell_tone, termination_text},
     services::ClusterServices,
-    status::{Tone, condition_tone, event_tone, status_tag, tone_tag},
+    status::{Tone, condition_tone, event_tone, tone_tag},
 };
 
 pub enum DetailEvent {
@@ -117,18 +121,18 @@ fn conditions(object: &Value) -> Vec<Condition> {
 
 /// The same status the object's table shows. A kind with no status column
 /// falls back to its phase, if it has one.
-fn status_text(
+fn status_cell(
     target: &ObjectTarget,
     object: &Value,
     services: &dyn ClusterServices,
-) -> Option<String> {
+) -> Option<Cell> {
     let columns = columns_for(&target.kind, &services.contributions());
     let column = columns.declared.iter().find(|column| column.status);
     match column {
-        Some(column) => {
-            Some(cell_text(Some(&column.spec.evaluate(object)))).filter(|text| !text.is_empty())
-        }
-        None => object["status"]["phase"].as_str().map(str::to_owned),
+        Some(column) => Some(column.spec.evaluate(object)).filter(|cell| *cell != Cell::Empty),
+        None => object["status"]["phase"]
+            .as_str()
+            .map(|phase| Cell::Text(phase.into())),
     }
 }
 
@@ -167,7 +171,7 @@ pub struct DetailView {
     model: Entity<ClusterModel>,
     services: Arc<dyn ClusterServices>,
     object: Load,
-    status: Option<String>,
+    status: Option<Cell>,
     events: Vec<EventRecord>,
     events_error: Option<String>,
     revealed: HashSet<String>,
@@ -217,7 +221,7 @@ impl DetailView {
             let _ = this.update(cx, |this, cx| {
                 this.object = match result {
                     Ok(object) => {
-                        this.status = status_text(&this.target, &object, &*this.services);
+                        this.status = status_cell(&this.target, &object, &*this.services);
                         Load::Loaded(object)
                     }
                     Err(error) => Load::Failed(t!("detail.load_failed", error = error).to_string()),
@@ -273,12 +277,25 @@ impl DetailView {
         &self.events
     }
 
-    pub fn status(&self) -> Option<&str> {
-        self.status.as_deref()
+    pub fn status(&self) -> Option<Cow<'_, str>> {
+        self.status.as_ref().map(Cell::text)
+    }
+
+    /// The color of the status tag.
+    pub fn status_tone(&self) -> Option<Tone> {
+        self.status.as_ref().map(status_cell_tone)
     }
 
     pub fn conditions(&self) -> Vec<Condition> {
         self.object().map(conditions).unwrap_or_default()
+    }
+
+    /// Every container of a pod, whatever its kind. Empty for other kinds.
+    pub fn containers(&self) -> Vec<Container> {
+        self.object()
+            .filter(|_| is_pod(&self.target.kind))
+            .map(containers)
+            .unwrap_or_default()
     }
 
     /// Each key with its value, as shown. A Secret's values stay out, because
@@ -498,7 +515,11 @@ impl DetailView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{} {}", self.target.kind.kind, self.target.name)),
             )
-            .children(self.status.clone().map(status_tag))
+            .children(
+                self.status
+                    .as_ref()
+                    .map(|status| status_badge("detail-issues", status)),
+            )
             .child(close);
         let logs = (loaded && is_pod(&self.target.kind)).then(|| {
             Button::new("view-logs")
@@ -580,6 +601,26 @@ impl DetailView {
             .child(title)
             .children(actions)
             .test_support()
+    }
+
+    fn render_containers(&self, muted: Hsla) -> Option<impl IntoElement + use<>> {
+        let containers = self.containers();
+        if containers.is_empty() {
+            return None;
+        }
+        let rows = containers
+            .iter()
+            .enumerate()
+            .map(|(index, container)| render_container(index, container, muted));
+        Some(
+            section(
+                "detail-containers",
+                t!("detail.containers").to_string(),
+                muted,
+            )
+            .children(rows)
+            .test_support(),
+        )
     }
 
     fn render_labels(&self, object: &Value, muted: Hsla) -> Option<impl IntoElement + use<>> {
@@ -734,6 +775,52 @@ impl DetailView {
     }
 }
 
+fn render_container(index: usize, container: &Container, muted: Hsla) -> impl IntoElement + use<> {
+    let kind = match container.kind {
+        ContainerKind::Regular => None,
+        ContainerKind::Sidecar => Some(t!("container.sidecar")),
+        ContainerKind::Init => Some(t!("container.init")),
+        ContainerKind::Ephemeral => Some(t!("container.ephemeral")),
+    };
+    let ready = if container.ready {
+        t!("container.ready")
+    } else {
+        t!("container.not_ready")
+    };
+    let restarts = t!("container.restarts", count = container.restarts);
+    let state = tone_tag(health_tone(container.health))
+        .child(state_text(container.state, container.health));
+    div()
+        .id(("detail-container", index))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(container.name.to_string())
+                .children(kind.map(|kind| Tag::secondary().small().child(kind.to_string())))
+                .child(state)
+                .children(container.reason.as_deref().map(str::to_owned))
+                .child(div().text_xs().text_color(muted).child(ready.to_string()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(restarts.to_string()),
+                ),
+        )
+        .children(container.last.as_ref().map(|last| {
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(termination_text(last))
+        }))
+        .test_support()
+}
+
 /// A titled block of the panel.
 fn section(id: &'static str, title: String, muted: Hsla) -> Stateful<Div> {
     div()
@@ -825,6 +912,7 @@ impl Render for DetailView {
             .flex_col()
             .gap_3()
             .child(div().id("detail-summary").child(list).test_support())
+            .children(self.render_containers(muted))
             .children(self.render_labels(&object, muted))
             .children(self.render_conditions(&object, muted))
             .children(self.render_annotations(&object, muted, cx))

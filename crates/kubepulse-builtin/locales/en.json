@@ -9,6 +9,7 @@
   "Completions": "Completions",
   "Config": "Config",
   "ConfigMaps": "ConfigMaps",
+  "Containers": "Containers",
   "CronJobs": "CronJobs",
   "DaemonSets": "DaemonSets",
   "Deployments": "Deployments",

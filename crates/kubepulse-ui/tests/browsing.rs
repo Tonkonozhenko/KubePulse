@@ -24,7 +24,8 @@ use kubepulse_extension_api::{
 };
 use kubepulse_extension_host::ContributionSet;
 use kubepulse_store::{
-    SortDirection, SortKey, WatchSource,
+    Cell, SortDirection, SortKey, WatchSource,
+    pod::{ContainerKind, Health},
     synthetic::{SyntheticCluster, pod, pod_kind},
 };
 use kubepulse_ui::{
@@ -33,6 +34,7 @@ use kubepulse_ui::{
     forward_dialog::{ForwardDialog, ForwardField},
     forwards::SharedForwards,
     identity::{ClusterKey, IdentityStore},
+    pod_health::{containers_text, issues_text, squares, state_text, termination_text},
     preferences::Preferences,
     resource_browser::{ResourceBrowser, header_width, value_width},
     runtime::{ClusterState, ClusterStatus},
@@ -48,7 +50,6 @@ use tokio::sync::{mpsc, watch};
 
 const CONTEXT: &str = "test";
 const TEN_THOUSAND: usize = 10_000;
-const CONTROL_COLUMNS: usize = 2;
 
 fn key() -> ClusterKey {
     ClusterKey::new(CONTEXT, Some("https://test.example"))
@@ -183,8 +184,8 @@ impl Harness<'_> {
         let (headers, rows) = self
             .cx
             .update(|_, cx| browser.read(cx).table().read(cx).dump_range(0..rows, cx));
-        // The checkbox and action columns hold no text.
-        let data = |cells: Vec<String>| cells[CONTROL_COLUMNS..].to_vec();
+        // The checkbox column is first and the actions last, and neither has text.
+        let data = |cells: Vec<String>| cells[1..cells.len() - 1].to_vec();
         (data(headers), rows.into_iter().map(data).collect())
     }
 
@@ -256,14 +257,20 @@ fn computed_column() -> ColumnContribution {
     }
 }
 
+fn pod_column(id: &str, title: &str, source: ColumnSource) -> ColumnContribution {
+    ColumnContribution {
+        id: id.into(),
+        title: title.into(),
+        kind: KindRef::new("", "Pod"),
+        source,
+    }
+}
+
 fn pod_columns() -> Vec<ColumnContribution> {
     vec![
-        path_column("status", "Status", ".status.phase"),
-        path_column(
-            "restarts",
-            "Restarts",
-            ".status.containerStatuses[0].restartCount",
-        ),
+        status_column(&[".status.phase"]),
+        pod_column("containers", "Containers", ColumnSource::PodContainers),
+        pod_column("restarts", "Restarts", ColumnSource::PodRestarts),
         path_column("node", "Node", ".spec.nodeName"),
     ]
 }
@@ -290,7 +297,15 @@ fn the_table_shows_declared_columns_at_ten_thousand_rows(cx: &mut TestAppContext
 
     assert_eq!(
         headers,
-        ["Name", "Namespace", "Status", "Restarts", "Node", "Created"]
+        [
+            "Name",
+            "Namespace",
+            "Status",
+            "Containers",
+            "Restarts",
+            "Node",
+            "Created"
+        ]
     );
     let expected = pod(0, 0);
     let first = rows.iter().find(|row| row[0] == expected.name);
@@ -302,9 +317,10 @@ fn the_table_shows_declared_columns_at_ten_thousand_rows(cx: &mut TestAppContext
     });
     assert_eq!(row[1], "team-00");
     assert_eq!(row[2], "Running");
-    assert_eq!(row[3], "0");
-    assert!(row[4].starts_with("ip-10-0-"), "{}", row[4]);
-    assert!(row[5].starts_with("2026-"), "{}", row[5]);
+    assert_eq!(row[3], "2/2");
+    assert_eq!(row[4], "0");
+    assert!(row[5].starts_with("ip-10-0-"), "{}", row[5]);
+    assert!(row[6].starts_with("2026-"), "{}", row[6]);
     assert!(harness.exists("resource-summary".into()));
 }
 
@@ -412,7 +428,7 @@ fn a_header_click_reaches_the_view(cx: &mut TestAppContext) {
 
     harness.cx.update(|window, cx| {
         window.render_frame(cx);
-        window.click(("icon-sort", 2usize), cx);
+        window.click(("icon-sort", 1usize), cx);
     });
     let browser = harness.browser();
     wait_until(harness.cx, "the sorted rows", |cx| {
@@ -467,7 +483,7 @@ fn the_selection_follows_its_object_as_rows_arrive_above_it(cx: &mut TestAppCont
     let (mut harness, source) = selectable(cx);
     harness.cx.update(|window, cx| window.render_frame(cx));
 
-    harness.click_at(cell(3, 2));
+    harness.click_at(cell(3, 1));
     let browser = harness.browser();
     let selected = harness
         .cx
@@ -504,7 +520,7 @@ fn the_selection_survives_scrolling_away_while_rows_change(cx: &mut TestAppConte
     let (mut harness, source) = selectable(cx);
     harness.cx.update(|window, cx| window.render_frame(cx));
 
-    harness.click_at(cell(3, 2));
+    harness.click_at(cell(3, 1));
     let browser = harness.browser();
     let selected = harness
         .cx
@@ -755,7 +771,8 @@ fn computed_cells_fill_in_when_the_extension_answers(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             let table = browser.read(cx).table().read(cx);
             table.dump_range(0..1, cx).1[0]
-                .last()
+                .iter()
+                .nth_back(1)
                 .unwrap()
                 .starts_with("computed ")
         })
@@ -837,7 +854,7 @@ fn opening_a_deployment_owned_pod_shows_its_details_and_events(cx: &mut TestAppC
     harness.wait_for_rows(1);
     harness.cx.update(|window, cx| window.render_frame(cx));
 
-    harness.click_at(cell(0, 2));
+    harness.click_at(cell(0, 1));
     harness.wait_for_detail();
 
     let detail = harness.detail().unwrap();
@@ -1584,6 +1601,7 @@ fn crashing_pod() -> Value {
 
 #[gpui_kit::test]
 fn a_crash_looping_pod_reads_the_same_in_the_table_and_the_panel(cx: &mut TestAppContext) {
+    let unready = pod_of("unready", &[running(false)]);
     let objects = vec![
         raw("crashing", Some("shop"), crashing_pod()),
         raw(
@@ -1596,15 +1614,17 @@ fn a_crash_looping_pod_reads_the_same_in_the_table_and_the_panel(cx: &mut TestAp
             Some("shop"),
             json!({"status": {"phase": "Reticulating"}}),
         ),
+        unready.clone(),
     ];
     let services = Arc::new(FakeServices::new(
         Arc::new(ScriptedSource::default().with("Pod", objects)),
         contributed(vec![status_column(&[WAITING, ".status.phase"])]),
     ));
     services.add_object(&pod_kind(), Some("shop"), crashing_pod());
+    services.add_object(&pod_kind(), Some("shop"), unready.data);
     let mut harness = harness(cx, services, vec![pod_kind()], false);
     harness.open_kind(&pod_kind());
-    harness.wait_for_rows(3);
+    harness.wait_for_rows(4);
     harness.update_browser(|browser, cx| {
         browser.set_sort(Some((SortKey::Name, SortDirection::Ascending)), cx);
     });
@@ -1614,22 +1634,34 @@ fn a_crash_looping_pod_reads_the_same_in_the_table_and_the_panel(cx: &mut TestAp
     let tone = |row: usize, column: usize, harness: &mut Harness<'_>| {
         harness.cx.update(|_, cx| {
             let table = browser.read(cx).table().read(cx);
-            table.delegate().cell_tone(row, column, cx)
+            table.delegate().cell_tone(row, column)
         })
     };
-    // After the checkbox, actions, name, and namespace columns.
+    // After the checkbox, name, and namespace columns.
     assert_eq!(harness.cells(3).1[0][2], "CrashLoopBackOff");
-    assert_eq!(tone(0, 4, &mut harness), Some(Tone::Danger));
-    assert_eq!(tone(1, 4, &mut harness), Some(Tone::Success));
-    assert_eq!(tone(2, 4, &mut harness), Some(Tone::Neutral));
-    assert_eq!(tone(0, 2, &mut harness), None, "the name is not a status");
+    assert_eq!(tone(0, 3, &mut harness), Some(Tone::Danger));
+    assert_eq!(tone(1, 3, &mut harness), Some(Tone::Success));
+    assert_eq!(tone(2, 3, &mut harness), Some(Tone::Neutral));
+    assert_eq!(tone(0, 1, &mut harness), None, "the name is not a status");
 
     harness.open_object(target(pod_kind(), Some("shop"), "crashing"));
     let detail = harness.detail().unwrap();
     let status = harness
         .cx
-        .update(|_, cx| detail.read(cx).status().map(str::to_owned));
+        .update(|_, cx| detail.read(cx).status().map(|status| status.into_owned()));
     assert_eq!(status.as_deref(), Some("CrashLoopBackOff"));
+
+    // A problem the text does not show colors both the same.
+    harness.open_object(target(pod_kind(), Some("shop"), "unready"));
+    let detail = harness.detail().unwrap();
+    let shown = harness.cx.update(|_, cx| {
+        let detail = detail.read(cx);
+        let status = detail.status().map(|status| status.into_owned());
+        (status, detail.status_tone())
+    });
+    assert_eq!(shown, (Some("Running".to_owned()), Some(Tone::Warning)));
+    assert_eq!(tone(3, 3, &mut harness), Some(Tone::Warning));
+    assert!(harness.exists("detail-issues".into()));
 }
 
 // Row actions and selection
@@ -1831,7 +1863,7 @@ fn the_right_click_menu_keeps_its_object_when_rows_move(cx: &mut TestAppContext)
     let (mut harness, services, source) = few_pods(cx, 3, false);
     harness.cx.update(|window, cx| {
         window.render_frame(cx);
-        window.right_click(cell(1, 2), cx);
+        window.right_click(cell(1, 1), cx);
     });
     harness.cx.run_until_parked();
 
@@ -1863,7 +1895,7 @@ fn a_checkbox_toggles_its_row_and_opens_nothing(cx: &mut TestAppContext) {
     assert!(harness.checked().is_empty());
 
     harness.check(1);
-    harness.click_at(cell(3, 2));
+    harness.click_at(cell(3, 1));
     assert!(harness.detail().is_some(), "a row click still opens it");
     assert_eq!(harness.checked(), names([1]));
 }
@@ -2172,7 +2204,7 @@ fn escape_during_deletion_starts_no_more_of_them(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn deleting_the_open_object_with_others_closes_the_panel(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 3, false);
-    harness.click_at(cell(1, 2));
+    harness.click_at(cell(1, 1));
     harness.wait_for_detail();
     harness.click("select-all".into());
     harness.click("delete-checked".into());
@@ -2268,7 +2300,7 @@ fn the_right_click_menu_offers_restart_first(cx: &mut TestAppContext) {
     let (mut harness, services, _) = few(cx, deployment_kind(), "web", 2, false);
     harness.cx.update(|window, cx| {
         window.render_frame(cx);
-        window.right_click(cell(1, 2), cx);
+        window.right_click(cell(1, 1), cx);
     });
     harness.cx.run_until_parked();
     harness.cx.update(|window, cx| {
@@ -2466,7 +2498,7 @@ fn the_panel_offers_neither_for_a_job(cx: &mut TestAppContext) {
 fn the_panel_closes_and_the_same_row_opens_again(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 3, false);
     harness.check(0);
-    harness.click_at(cell(1, 2));
+    harness.click_at(cell(1, 1));
     harness.wait_for_detail();
 
     harness.click("close-detail".into());
@@ -2480,7 +2512,7 @@ fn the_panel_closes_and_the_same_row_opens_again(cx: &mut TestAppContext) {
     assert_eq!(selected_row(&browser, &mut harness), None);
     assert_eq!(harness.checked(), names([0]), "checks survive closing");
 
-    harness.click_at(cell(1, 2));
+    harness.click_at(cell(1, 1));
     harness.wait_for_detail();
     assert!(harness.detail().is_some());
 }
@@ -2488,7 +2520,7 @@ fn the_panel_closes_and_the_same_row_opens_again(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn escape_in_the_table_closes_the_panel(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 3, false);
-    harness.click_at(cell(1, 2));
+    harness.click_at(cell(1, 1));
     harness.wait_for_detail();
 
     harness.cx.update(|window, cx| window.press("escape", cx));
@@ -2501,7 +2533,7 @@ fn escape_in_the_table_closes_the_panel(cx: &mut TestAppContext) {
 fn escape_closes_the_panel_while_its_row_is_scrolled_away(cx: &mut TestAppContext) {
     let (mut harness, _) = selectable(cx);
     harness.cx.update(|window, cx| window.render_frame(cx));
-    harness.click_at(cell(3, 2));
+    harness.click_at(cell(3, 1));
     harness.wait_for_detail();
     let browser = harness.browser();
 
@@ -2679,7 +2711,7 @@ fn a_pod_with_no_events_says_so(cx: &mut TestAppContext) {
     let (mut harness, _, _) = few_pods(cx, 1, false);
     assert!(!harness.exists("no-events".into()));
 
-    harness.click_at(cell(0, 2));
+    harness.click_at(cell(0, 1));
     harness.wait_for_detail();
 
     assert!(harness.exists("no-events".into()));
@@ -3021,12 +3053,13 @@ fn the_rail_opens_the_forward_list(cx: &mut TestAppContext) {
 
 // Column widths
 
-const NAME: usize = 2;
-const NAMESPACE: usize = 3;
-const STATUS: usize = 4;
-const NODE: usize = 5;
-const IP: usize = 6;
-const CREATED: usize = 7;
+const NAME: usize = 1;
+const NAMESPACE: usize = 2;
+const STATUS: usize = 3;
+const NODE: usize = 4;
+const IP: usize = 5;
+const CREATED: usize = 6;
+const ACTIONS: usize = 7;
 /// The table's cell padding, on both sides together.
 const PADDING: f32 = 16.;
 
@@ -3167,11 +3200,11 @@ fn the_first_rows_fit_each_column_up_to_its_cap(cx: &mut TestAppContext) {
     // Wider than their caps, so they stop there.
     assert_eq!(widths[NAME], px(480.));
     assert_eq!(widths[NODE], px(320.));
-    // The checkbox keeps its width, and the actions column holds five 1.25 rem
-    // buttons, four 0.25 rem gaps, and 8 px of padding on each side.
+    // The checkbox keeps its width, and the actions column holds exactly five
+    // 1.25 rem buttons and four 0.25 rem gaps.
     assert_eq!(widths[0], px(40.));
     let rem = harness.cx.update(|window, _| f32::from(window.rem_size()));
-    assert_eq!(widths[1], px((rem * (5. * 1.25 + 4. * 0.25) + 16.).ceil()));
+    assert_eq!(widths[ACTIONS], px(rem * (5. * 1.25 + 4. * 0.25)));
 }
 
 #[gpui_kit::test]
@@ -3207,10 +3240,10 @@ fn fitting_by_hand_goes_past_the_cap(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn fitting_ten_thousand_rows_stays_within_a_frame(cx: &mut TestAppContext) {
     let mut harness = ten_thousand_pods(cx, pod_columns());
-    let columns = harness.cells(0).0.len() + CONTROL_COLUMNS;
+    let columns = harness.cells(0).0.len();
 
     let started = std::time::Instant::now();
-    for col_ix in NAME..columns {
+    for col_ix in NAME..=columns {
         fit_by_hand(&mut harness, col_ix);
     }
 
@@ -3242,7 +3275,8 @@ fn wait_for_computed(harness: &mut Harness<'_>) {
         cx.update(|_, cx| {
             let table = browser.read(cx).table().read(cx);
             table.dump_range(0..1, cx).1[0]
-                .last()
+                .iter()
+                .nth_back(1)
                 .unwrap()
                 .starts_with("computed ")
         })
@@ -3254,7 +3288,8 @@ fn wait_for_computed(harness: &mut Harness<'_>) {
 fn a_computed_column_fits_its_first_values_alone(cx: &mut TestAppContext) {
     let (mut harness, services) = computed_pods(cx);
     let before = widths(&mut harness);
-    let computed = before.len() - 1;
+    // The last column before the actions.
+    let computed = before.len() - 2;
 
     services.release_extensions();
     wait_for_computed(&mut harness);
@@ -3273,7 +3308,7 @@ fn a_computed_column_fits_its_first_values_alone(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_column_the_user_sized_keeps_its_width(cx: &mut TestAppContext) {
     let (mut harness, services) = computed_pods(cx);
-    let computed = widths(&mut harness).len() - 1;
+    let computed = widths(&mut harness).len() - 2;
     fit_by_hand(&mut harness, computed);
     let chosen = widths(&mut harness)[computed];
 
@@ -3392,22 +3427,69 @@ fn sorting_by_created_ascending_puts_the_youngest_first(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_actions_column_ends_just_after_its_last_button(cx: &mut TestAppContext) {
+fn the_actions_column_is_exactly_as_wide_as_its_buttons(cx: &mut TestAppContext) {
     let (mut harness, _) = sized(cx, sized_pods());
     harness.wait_for_rows(2);
 
-    let (column, delete) = harness.cx.update(|window, cx| {
-        window.render_frame(cx);
-        let column = window.find(("col-header", 1usize)).bounds();
-        let delete = window.find(("row-delete", 0usize)).bounds();
-        (column, delete)
-    });
+    let bounds = |id: ElementId, harness: &mut Harness<'_>| {
+        harness.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+    };
+    let column = bounds(("col-header", ACTIONS).into(), &mut harness);
+    let logs = bounds(("row-logs", 0usize).into(), &mut harness);
+    let delete = bounds(("row-delete", 0usize).into(), &mut harness);
 
-    let spare = column.right() - delete.right();
+    let (before, after) = (logs.left() - column.left(), column.right() - delete.right());
+    assert!(before.abs() <= px(1.), "{before:?} before the first button");
+    assert!(after.abs() <= px(1.), "{after:?} after the last button");
+}
+
+#[gpui_kit::test]
+fn the_table_scrollbar_covers_no_action_and_moves_the_rows(cx: &mut TestAppContext) {
+    let mut harness = ten_thousand_pods(cx, pod_columns());
+    let (scrollbar, delete) = harness.cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            window.find("table-scrollbar").bounds(),
+            window.find(("row-delete", 0usize)).bounds(),
+        )
+    });
     assert!(
-        spare >= px(0.) && spare <= px(PADDING / 2. + 1.),
-        "{spare:?} to spare after the last button"
+        scrollbar.left() >= delete.right(),
+        "{scrollbar:?} covers {delete:?}"
     );
+
+    let browser = harness.browser();
+    let offset = |harness: &mut Harness<'_>| {
+        harness.cx.update(|_, cx| {
+            let table = browser.read(cx).table().read(cx);
+            table
+                .vertical_scroll_handle
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y
+        })
+    };
+    assert_eq!(offset(&mut harness), px(0.));
+    harness.cx.update(|window, cx| {
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-500.)));
+        window.scroll(cell(0, 1), delta, cx);
+    });
+    harness.cx.run_until_parked();
+    let scrolled = offset(&mut harness);
+    assert!(scrolled < px(0.), "{scrolled:?}");
+
+    let top = gpui_kit::point(scrollbar.center().x, scrollbar.top() + px(10.));
+    harness
+        .cx
+        .update(|window, cx| window.drag(top, scrollbar.center(), cx));
+    harness.cx.run_until_parked();
+    let dragged = offset(&mut harness);
+    assert!(dragged < scrolled, "{dragged:?}");
 }
 
 // Status bar
@@ -3437,4 +3519,253 @@ fn a_disconnected_list_view_still_offers_to_connect(cx: &mut TestAppContext) {
 
     assert!(harness.exists("tab-connect".into()));
     assert!(!harness.exists("tab-state".into()));
+}
+
+// Pod health
+
+const CONTAINERS: usize = 4;
+const RESTARTS: usize = 5;
+
+/// A pod whose containers have these specs and statuses, named `app-0` onward.
+fn pod_of(name: &str, containers: &[(Value, Value)]) -> RawObject {
+    let named = |index: usize, value: &Value| {
+        let mut value = value.clone();
+        value["name"] = json!(format!("app-{index}"));
+        value
+    };
+    let specs: Vec<Value> = (0..)
+        .zip(containers)
+        .map(|(index, (spec, _))| named(index, spec))
+        .collect();
+    let statuses: Vec<Value> = (0..)
+        .zip(containers)
+        .map(|(index, (_, status))| named(index, status))
+        .collect();
+    raw(
+        name,
+        Some("shop"),
+        json!({
+            "metadata": {"name": name, "uid": format!("uid-{name}")},
+            "spec": {"containers": specs},
+            "status": {"phase": "Running", "containerStatuses": statuses},
+        }),
+    )
+}
+
+fn running(ready: bool) -> (Value, Value) {
+    (
+        json!({"readinessProbe": {}}),
+        json!({"ready": ready, "started": true, "state": {"running": {}}}),
+    )
+}
+
+fn exited(code: i64) -> (Value, Value) {
+    (
+        json!({}),
+        json!({"state": {"terminated": {"reason": "Error", "exitCode": code}}}),
+    )
+}
+
+/// The pods, sorted by name.
+fn pods(cx: &mut TestAppContext, pods: Vec<RawObject>) -> Harness<'_> {
+    let count = pods.len();
+    let services = Arc::new(FakeServices::new(
+        Arc::new(ScriptedSource::default().with("Pod", pods.clone())),
+        contributed(pod_columns()),
+    ));
+    for pod in pods {
+        services.add_object(&pod_kind(), Some("shop"), pod.data);
+    }
+    let mut harness = harness(cx, services, vec![pod_kind()], false);
+    harness.open_kind(&pod_kind());
+    harness.wait_for_rows(count);
+    harness
+}
+
+impl Harness<'_> {
+    fn tone(&mut self, row: usize, column: usize) -> Option<Tone> {
+        let browser = self.browser();
+        self.cx.update(|_, cx| {
+            let table = browser.read(cx).table().read(cx);
+            table.delegate().cell_tone(row, column)
+        })
+    }
+
+    fn row_cell(&mut self, row: usize, column: usize) -> Cell {
+        let browser = self.browser();
+        self.cx.update(|_, cx| {
+            // After the checkbox, name, and namespace columns.
+            browser.read(cx).snapshot().rows[row].cells[column - 3].clone()
+        })
+    }
+
+    fn squares(&mut self, row: usize) -> (Vec<Tone>, Option<(usize, Tone)>) {
+        match self.row_cell(row, CONTAINERS) {
+            Cell::Containers(containers) => squares(&containers),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_pod_status_keeps_its_text_and_takes_the_color_of_its_worst_problem(cx: &mut TestAppContext) {
+    let mut harness = pods(
+        cx,
+        vec![
+            pod_of("a-healthy", &[running(true)]),
+            pod_of("b-unready", &[running(true), running(false)]),
+            pod_of("c-exited", &[running(false), exited(2)]),
+        ],
+    );
+
+    let expected = [Tone::Success, Tone::Warning, Tone::Danger];
+    for (row, tone) in expected.into_iter().enumerate() {
+        assert_eq!(harness.cells(3).1[row][2], "Running");
+        assert_eq!(harness.tone(row, STATUS), Some(tone), "row {row}");
+    }
+    assert!(!harness.exists(format!("issues-0:{STATUS}")));
+    assert!(harness.exists(format!("issues-1:{STATUS}")));
+    assert_eq!(
+        issues_text(&harness.row_cell(1, STATUS)).as_deref(),
+        Some("app-1: readiness probe is not passing")
+    );
+    assert_eq!(
+        issues_text(&harness.row_cell(2, STATUS)).as_deref(),
+        Some("app-1: ended with exit code 2 — Error\napp-0: readiness probe is not passing")
+    );
+}
+
+#[gpui_kit::test]
+fn a_containers_cell_shows_a_square_each_and_copies_the_ready_count(cx: &mut TestAppContext) {
+    let waiting = (
+        json!({}),
+        json!({"state": {"waiting": {"reason": "ImagePullBackOff"}}}),
+    );
+    let mut many: Vec<_> = (0..12).map(|_| running(true)).collect();
+    many.push(exited(1));
+    let mut harness = pods(
+        cx,
+        vec![
+            pod_of("a-pair", &[running(true), waiting]),
+            pod_of("b-many", &many),
+        ],
+    );
+
+    assert_eq!(harness.cells(2).1[0][3], "1/2");
+    assert_eq!(
+        harness.squares(0),
+        (vec![Tone::Success, Tone::Danger], None)
+    );
+    assert_eq!(
+        harness.squares(1),
+        (vec![Tone::Success; 10], Some((3, Tone::Danger)))
+    );
+    assert!(harness.exists("container-0:1".into()));
+    assert!(!harness.exists("containers-hidden-0".into()));
+    assert!(harness.exists("containers-hidden-1".into()));
+    let Cell::Containers(containers) = harness.row_cell(0, CONTAINERS) else {
+        panic!("a containers cell");
+    };
+    assert_eq!(
+        containers_text(&containers),
+        "app-0: Ready\napp-1: Waiting — ImagePullBackOff"
+    );
+}
+
+#[gpui_kit::test]
+fn a_fitted_containers_column_cuts_off_no_square(cx: &mut TestAppContext) {
+    let of = |name: &str, count: usize| pod_of(name, &vec![running(true); count]);
+    let harness = pods(cx, vec![of("a", 1), of("b", 2), of("c", 5)]);
+
+    let (column, last) = harness.cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            window.find(("col-header", CONTAINERS)).bounds(),
+            window.find("container-2:4").bounds(),
+        )
+    });
+
+    assert!(
+        last.right() <= column.right() - px(PADDING / 2.),
+        "{last:?} in {column:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_recent_restart_shows_its_age_and_an_old_one_does_not(cx: &mut TestAppContext) {
+    let restarted = |ago: TimeDelta| {
+        (
+            json!({}),
+            json!({"ready": true, "restartCount": 3, "state": {"running": {}}, "lastState":
+                {"terminated": {"reason": "OOMKilled", "exitCode": 137, "finishedAt": created_ago(ago)}}}),
+        )
+    };
+    // From ten minutes on, an age has no seconds, so a slow test cannot change it.
+    let recent = TimeDelta::minutes(20) + TimeDelta::seconds(5);
+    let mut harness = pods(
+        cx,
+        vec![
+            pod_of("a-recent", &[restarted(recent)]),
+            pod_of("b-old", &[restarted(TimeDelta::days(2))]),
+        ],
+    );
+
+    let browser = harness.browser();
+    let shown = |row: usize, harness: &mut Harness<'_>| {
+        harness.cx.update(|_, cx| {
+            let table = browser.read(cx).table().read(cx);
+            table.delegate().display_text(row, RESTARTS, Utc::now(), cx)
+        })
+    };
+    assert_eq!(shown(0, &mut harness), "3 (20m)");
+    assert_eq!(shown(1, &mut harness), "3");
+    assert_eq!(harness.tone(0, RESTARTS), Some(Tone::Warning));
+    assert_eq!(harness.tone(1, RESTARTS), None);
+    let copied = harness.cells(2).1;
+    assert_eq!((&*copied[0][4], &*copied[1][4]), ("3", "3"));
+    assert!(harness.exists(format!("restarts-1:{RESTARTS}")));
+}
+
+#[gpui_kit::test]
+fn the_panel_lists_every_container_of_a_pod(cx: &mut TestAppContext) {
+    let object = json!({
+        "metadata": {"name": "web", "uid": "uid-web"},
+        "spec": {
+            "initContainers": [{"name": "setup"}],
+            "containers": [{"name": "app"}],
+        },
+        "status": {
+            "phase": "Running",
+            "initContainerStatuses": [{"name": "setup", "ready": true, "restartCount": 0,
+                "state": {"terminated": {"reason": "Completed", "exitCode": 0}}}],
+            "containerStatuses": [{"name": "app", "ready": true, "restartCount": 4,
+                "state": {"running": {}},
+                "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137,
+                    "finishedAt": "2026-01-01T00:00:00Z"}}}],
+        },
+    });
+    let mut harness = detailed(cx, object, pod_kind());
+
+    let detail = harness.detail().unwrap();
+    let containers = harness.cx.update(|_, cx| detail.read(cx).containers());
+    let (setup, app) = (&containers[0], &containers[1]);
+    assert_eq!((&*setup.name, setup.kind), ("setup", ContainerKind::Init));
+    assert_eq!(setup.health, Health::Neutral);
+    assert_eq!((&*app.name, app.kind), ("app", ContainerKind::Regular));
+    assert_eq!(state_text(app.state, app.health), "Running");
+    assert_eq!(app.restarts, 4);
+    assert_eq!(
+        termination_text(app.last.as_ref().unwrap()),
+        "Last ended: OOMKilled, exit code 137, 2026-01-01T00:00:00Z"
+    );
+    for index in 0..2usize {
+        assert!(harness.exists_at(("detail-container", index)));
+    }
+    assert!(!harness.exists_at(("detail-container", 2usize)));
+}
+
+#[gpui_kit::test]
+fn the_panel_of_another_kind_has_no_containers(cx: &mut TestAppContext) {
+    let mut harness = detailed_kind(cx, deployment_kind());
+    assert!(!harness.exists("detail-containers".into()));
 }

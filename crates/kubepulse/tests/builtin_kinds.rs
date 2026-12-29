@@ -133,6 +133,8 @@ async fn each_built_in_kind_lists_with_its_default_columns() {
                 let path = match &column.source {
                     ColumnSource::Path { path } => path,
                     ColumnSource::Status { paths } => paths.last().expect("a status path"),
+                    // Read from the whole pod, which this object does not have.
+                    ColumnSource::PodContainers | ColumnSource::PodRestarts => continue,
                     ColumnSource::Computed => panic!("{} is not declarative", column.id),
                 };
                 fill(&mut object, path, "shown");
@@ -165,13 +167,12 @@ async fn each_built_in_kind_lists_with_its_default_columns() {
             let cells = &snapshot.rows[0].cells;
             assert_eq!(cells.len(), declared.len() + 1, "{}", view.title);
             for (column, cell) in declared.iter().zip(cells.iter()) {
-                assert_eq!(
-                    cell,
-                    &Cell::Text("shown".into()),
-                    "{} {}",
-                    view.title,
-                    column.title
-                );
+                let expected = match column.source {
+                    ColumnSource::PodContainers => Cell::Empty,
+                    ColumnSource::PodRestarts => Cell::Number(0),
+                    _ => Cell::Text("shown".into()),
+                };
+                assert_eq!(cell, &expected, "{} {}", view.title, column.title);
             }
         }
     }

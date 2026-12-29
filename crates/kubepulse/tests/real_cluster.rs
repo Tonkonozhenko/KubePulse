@@ -168,7 +168,7 @@ fn cell(kind: &ResourceKind, contributions: &ContributionSet, row: &Row, title: 
         .iter()
         .position(|column| &*column.title == title)
         .unwrap_or_else(|| panic!("{} has no {title} column", kind.kind));
-    format!("{:?}", row.cells[index])
+    row.cells[index].text().into_owned()
 }
 
 struct Browser {
@@ -382,7 +382,7 @@ fn browses_a_real_cluster() {
             .cloned()
     });
     assert!(pod.name.starts_with("web-"), "{}", pod.name);
-    assert!(!cell(&pods, &contributions, &pod, "Created").contains("Empty"));
+    assert!(!cell(&pods, &contributions, &pod, "Created").is_empty());
 
     // A pod whose phase is Pending shows why its container is waiting.
     wait_for("the waiting reason", WAIT, || {

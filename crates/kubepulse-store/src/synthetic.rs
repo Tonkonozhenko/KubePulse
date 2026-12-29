@@ -45,14 +45,15 @@ pub fn namespace_kind() -> ResourceKind {
 }
 
 pub fn pod_columns() -> Arc<[ColumnSpec]> {
+    let path = |id, path| ColumnSpec::new(id, path).expect("valid path");
     [
-        ("status", ".status.phase"),
-        ("restarts", ".status.containerStatuses[0].restartCount"),
-        ("node", ".spec.nodeName"),
-        ("ip", ".status.podIP"),
-        ("image", ".spec.containers[0].image"),
+        ColumnSpec::pod_status("status", &[".status.phase"]).expect("valid path"),
+        ColumnSpec::pod_restarts("restarts"),
+        path("node", ".spec.nodeName"),
+        path("ip", ".status.podIP"),
+        path("image", ".spec.containers[0].image"),
+        ColumnSpec::pod_containers("containers"),
     ]
-    .map(|(id, path)| ColumnSpec::new(id, path).expect("valid path"))
     .into()
 }
 
@@ -108,6 +109,11 @@ pub fn pod(index: usize, restarts: u64) -> RawObject {
         .map(|(key, value)| (key.to_owned(), value)),
     );
     let created = format!("2026-{:02}-{:02}T08:30:00Z", index % 12 + 1, index % 28 + 1);
+    let last_state = if restarts == 0 {
+        json!({})
+    } else {
+        json!({"terminated": {"reason": "Error", "exitCode": 1, "finishedAt": created}})
+    };
     let data = json!({
         "metadata": {
             "name": name,
@@ -138,7 +144,24 @@ pub fn pod(index: usize, restarts: u64) -> RawObject {
                 {"type": "Ready", "status": "True"},
                 {"type": "ContainersReady", "status": "True"},
             ],
-            "containerStatuses": [{"name": "app", "ready": true, "restartCount": restarts}],
+            "containerStatuses": [
+                {
+                    "name": "app",
+                    "ready": true,
+                    "started": true,
+                    "restartCount": restarts,
+                    "state": {"running": {"startedAt": created}},
+                    "lastState": last_state,
+                },
+                {
+                    "name": "proxy",
+                    "ready": true,
+                    "started": true,
+                    "restartCount": 0,
+                    "state": {"running": {"startedAt": created}},
+                    "lastState": {},
+                },
+            ],
         },
     });
     RawObject {

@@ -2,8 +2,8 @@
 //! The text itself is always shown as received.
 
 use gpui_kit::{
-    SharedString, Styled as _,
-    component::{Sizable as _, tag::Tag},
+    App, Hsla, SharedString, Styled as _,
+    component::{ActiveTheme as _, Sizable as _, tag::Tag},
     rems,
 };
 
@@ -19,6 +19,22 @@ pub enum Tone {
     Warning,
     Danger,
     Neutral,
+}
+
+impl Tone {
+    /// Whichever is more severe, or this one if neither is.
+    pub fn worst(self, other: Self) -> Self {
+        let severity = |tone| match tone {
+            Self::Success | Self::Neutral => 0,
+            Self::Warning => 1,
+            Self::Danger => 2,
+        };
+        if severity(other) > severity(self) {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 const SUCCESS: &[&str] = &[
@@ -89,6 +105,17 @@ pub fn event_tone(kind: &str) -> Tone {
     }
 }
 
+/// The color of anything drawn in a tone that is not a tag.
+pub fn tone_color(tone: Tone, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match tone {
+        Tone::Success => theme.success,
+        Tone::Warning => theme.warning,
+        Tone::Danger => theme.danger,
+        Tone::Neutral => theme.muted_foreground,
+    }
+}
+
 pub fn tone_tag(tone: Tone) -> Tag {
     match tone {
         Tone::Success => Tag::success(),
@@ -99,15 +126,14 @@ pub fn tone_tag(tone: Tone) -> Tag {
     .small()
 }
 
-pub fn status_tag(text: impl Into<SharedString>) -> Tag {
+pub fn status_tag(text: impl Into<SharedString>, tone: Tone) -> Tag {
     use gpui_kit::ParentElement as _;
 
-    let text = text.into();
-    tone_tag(status_tone(&text))
+    tone_tag(tone)
         .text_size(rems(TAG_TEXT_REMS))
         .px(rems(TAG_PADDING_REMS))
         .border(gpui_kit::px(TAG_BORDER))
-        .child(text)
+        .child(text.into())
 }
 
 #[cfg(test)]

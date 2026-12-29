@@ -26,6 +26,7 @@ pub mod log_tab;
 pub mod manifest_tab;
 pub mod object_dialog;
 pub mod persistence;
+pub mod pod_health;
 pub mod preferences;
 pub mod resource_browser;
 pub mod runtime;

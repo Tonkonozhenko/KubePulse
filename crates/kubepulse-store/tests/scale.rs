@@ -59,6 +59,13 @@ fn sorts_and_filters_ten_thousand_rows_within_the_limit() {
             },
         ),
         (
+            "sort by containers, descending",
+            ViewQuery {
+                sort: Some((SortKey::Column(5), SortDirection::Descending)),
+                ..Default::default()
+            },
+        ),
+        (
             "filter by text",
             ViewQuery {
                 text: "workload-42".into(),
@@ -121,7 +128,7 @@ async fn burst_converges(duration: Duration) {
                 .rows
                 .iter()
                 .map(|row| match row.cells[1] {
-                    Cell::Number(number) => number,
+                    Cell::Restarts(ref restarts) => restarts.total,
                     _ => 0,
                 })
                 .sum();

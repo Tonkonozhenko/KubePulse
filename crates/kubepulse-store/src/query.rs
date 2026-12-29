@@ -2,7 +2,7 @@
 
 use std::{cmp::Ordering, collections::BTreeSet, fmt, sync::Arc};
 
-use crate::row::{Cell, Row};
+use crate::row::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortDirection {
@@ -53,11 +53,7 @@ impl ViewQuery {
                 .namespace
                 .as_ref()
                 .is_some_and(|namespace| contains(namespace))
-            || row.cells.iter().any(|cell| match cell {
-                Cell::Text(text) => contains(text),
-                Cell::Number(number) => contains(&number.to_string()),
-                Cell::Empty => false,
-            })
+            || row.cells.iter().any(|cell| cell.matches(contains))
     }
 
     /// The rows this view shows, in order. Ties fall back to the row key, so the
@@ -89,8 +85,8 @@ fn compare(a: &Row, b: &Row, key: SortKey) -> Ordering {
         SortKey::Name => a.name.cmp(&b.name),
         SortKey::Namespace => a.namespace.as_deref().cmp(&b.namespace.as_deref()),
         SortKey::Column(index) => match (a.cells.get(index), b.cells.get(index)) {
-            (Some(Cell::Text(a)), Some(Cell::Text(b))) => (**a).cmp(&**b),
-            (a, b) => a.cmp(&b),
+            (Some(a), Some(b)) => a.compare(b),
+            (a, b) => a.is_some().cmp(&b.is_some()),
         },
     }
 }
@@ -339,5 +335,93 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(names(&sort), ["web-2", "db-1", "web-1"]);
+    }
+
+    /// A pod whose containers are each in the given state.
+    fn pod_row(name: &str, statuses: &[serde_json::Value]) -> Arc<Row> {
+        let names: Vec<String> = (0..statuses.len()).map(|i| format!("shared-{i}")).collect();
+        let statuses: Vec<_> = names
+            .iter()
+            .zip(statuses)
+            .map(|(name, status)| {
+                let mut status = status.clone();
+                status["name"] = json!(name);
+                status
+            })
+            .collect();
+        let containers: Vec<_> = names.iter().map(|name| json!({"name": name})).collect();
+        let object = RawObject {
+            key: name.into(),
+            name: name.into(),
+            namespace: None,
+            labels: BTreeMap::new(),
+            owners: vec![],
+            created: None,
+            data: json!({
+                "spec": {"containers": containers},
+                "status": {"containerStatuses": statuses},
+            }),
+        };
+        let columns = [
+            ColumnSpec::pod_containers("containers"),
+            ColumnSpec::pod_restarts("restarts"),
+        ];
+        Arc::new(Row::project(&object, &columns))
+    }
+
+    fn pod_rows() -> Vec<Arc<Row>> {
+        let running = |ready: bool, restarts: i64| json!({"ready": ready, "restartCount": restarts, "state": {"running": {}}});
+        let failing = json!({"state": {"waiting": {"reason": "ImagePullBackOff"}}});
+        vec![
+            pod_row("healthy", &[running(true, 0)]),
+            pod_row("starting", &[running(false, 10)]),
+            pod_row("failing", &[running(true, 9), failing.clone()]),
+            pod_row("worst", &[failing.clone(), failing]),
+        ]
+    }
+
+    fn pod_names(query: &ViewQuery) -> Vec<String> {
+        query
+            .apply(&pod_rows())
+            .iter()
+            .map(|row| row.name.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn containers_sort_by_health_and_then_by_how_many_are_affected() {
+        let query = ViewQuery {
+            sort: Some((SortKey::Column(0), SortDirection::Descending)),
+            ..Default::default()
+        };
+        assert_eq!(
+            pod_names(&query),
+            ["worst", "failing", "starting", "healthy"]
+        );
+    }
+
+    #[test]
+    fn restarts_sort_as_numbers_beside_pods_that_never_restarted() {
+        let query = ViewQuery {
+            sort: Some((SortKey::Column(1), SortDirection::Ascending)),
+            ..Default::default()
+        };
+        assert_eq!(
+            pod_names(&query),
+            ["healthy", "worst", "failing", "starting"]
+        );
+    }
+
+    #[test]
+    fn a_text_filter_finds_container_reasons_but_not_their_names() {
+        let text = |text: &str| {
+            pod_names(&ViewQuery {
+                text: text.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(text("imagepull"), ["failing", "worst"]);
+        assert_eq!(text("1/2"), Vec::<String>::new());
+        assert_eq!(text("shared"), Vec::<String>::new());
     }
 }

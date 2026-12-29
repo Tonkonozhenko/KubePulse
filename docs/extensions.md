@@ -119,6 +119,10 @@ Prefer `ColumnSource::Path`. The host evaluates the path, so your code never run
 
 Use `ColumnSource::Status` for a column that reports health. It takes paths, and the host shows the first one with a value, so `.status.reason` can fall back to `.status.phase`. Your code still never runs per row. The host shows the value as received and picks a color from the text, and a value it does not recognize stays neutral. Extensions cannot choose colors.
 
+On pods, a status column also takes the color of the pod's worst problem, such as a readiness probe that is not passing, and lists the problems on hover. You declare nothing for this.
+
+`ColumnSource::PodContainers` shows one square per container of a pod, colored by its state. `ColumnSource::PodRestarts` shows the pod's restarts over all its containers, and how long ago the last one was if it is recent. Both take no fields, sort and filter like any other column, and need contract 1.4. They work only on pods: on any other kind the host skips the column and logs why.
+
 Use `ColumnSource::Computed` only when a value needs your logic. The host requests visible rows in batches with `ExtensionRequest::ComputeColumn`, and shows a placeholder until your answer arrives. Return one cell per target, in order.
 
 ## Declarative UI

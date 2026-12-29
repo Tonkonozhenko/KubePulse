@@ -58,7 +58,8 @@ const WORKLOADS: &[KindView] = &[
         ViewIcon::Box,
         &[
             ("Status", ".status.phase"),
-            ("Restarts", ".status.containerStatuses[0].restartCount"),
+            ("Containers", ""),
+            ("Restarts", ""),
             ("Node", ".spec.nodeName"),
             ("IP", ".status.podIP"),
         ],
@@ -278,6 +279,9 @@ fn column_source(kind: &str, title: &str, path: &str) -> ColumnSource {
         ("Pod", "Status") => ColumnSource::Status {
             paths: vec![WAITING_REASON.to_owned(), path.to_owned()],
         },
+        // The host reads these from the whole pod, so they have no path.
+        ("Pod", "Containers") => ColumnSource::PodContainers,
+        ("Pod", "Restarts") => ColumnSource::PodRestarts,
         (_, "Status") => ColumnSource::Status {
             paths: vec![path.to_owned()],
         },

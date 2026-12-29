@@ -5,7 +5,7 @@ use std::{
 
 use kubepulse_cluster::{RawObject, ResourceKind, WatchEvent};
 use kubepulse_store::{
-    Cell, ClusterStore, ColumnResolver, Snapshot, StoreOptions, ViewQuery, WatchSource,
+    ClusterStore, ColumnResolver, Snapshot, StoreOptions, ViewQuery, WatchSource,
     synthetic::{Burst, SyntheticCluster, pod, pod_columns, pod_kind},
 };
 use tokio::{
@@ -248,9 +248,7 @@ async fn live_changes_replace_and_remove_rows_and_keys_stay_stable() {
 
     source.send(WatchEvent::Applied(pod(1, 9))).await;
     let changed = wait_for(&mut snapshots, |s| {
-        s.rows
-            .first()
-            .is_some_and(|r| r.cells[1] == Cell::Number(9))
+        s.rows.first().is_some_and(|r| r.cells[1].text() == "9")
     })
     .await;
     assert_eq!(changed.rows[0].key, before);

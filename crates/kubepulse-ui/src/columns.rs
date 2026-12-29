@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use kubepulse_cluster::ResourceKind;
 use kubepulse_extension_api::{ColumnSource, KindRef, ViewIcon};
 use kubepulse_extension_host::ContributionSet;
-use kubepulse_store::ColumnSpec;
+use kubepulse_store::{ColumnError, ColumnSpec};
 use rust_i18n::t;
 
 use crate::object_dialog::Operation;
@@ -17,6 +17,8 @@ pub struct ColumnDef {
     pub spec: ColumnSpec,
     /// Shown as a tag colored by health.
     pub status: bool,
+    /// Shows a square per container, and is measured as drawn.
+    pub containers: bool,
     /// Holds a point in time, which is sized for a full timestamp.
     pub timestamp: bool,
 }
@@ -71,19 +73,45 @@ pub fn kind_operation(kind: &ResourceKind) -> Option<Operation> {
     }
 }
 
-fn declared(id: &str, title: &str, paths: &[impl AsRef<str>], status: bool) -> Option<ColumnDef> {
-    match ColumnSpec::first_of(id, paths) {
+fn declared(title: &str, spec: Result<ColumnSpec, ColumnError>) -> Option<ColumnDef> {
+    match spec {
         Ok(spec) => Some(ColumnDef {
             title: title.into(),
             spec,
-            status,
-            timestamp: paths.iter().any(|path| is_time_path(path.as_ref())),
+            status: false,
+            containers: false,
+            timestamp: false,
         }),
         Err(error) => {
             tracing::warn!(%error, "skipping column");
             None
         }
     }
+}
+
+fn path_column(id: &str, title: &str, path: &str) -> Option<ColumnDef> {
+    declared(title, ColumnSpec::new(id, path)).map(|column| ColumnDef {
+        timestamp: is_time_path(path),
+        ..column
+    })
+}
+
+/// A pod's status also carries what is wrong with the pod.
+fn status_column(
+    kind: &ResourceKind,
+    id: &str,
+    title: &str,
+    paths: &[impl AsRef<str>],
+) -> Option<ColumnDef> {
+    let spec = if is_pod(kind) {
+        ColumnSpec::pod_status(id, paths)
+    } else {
+        ColumnSpec::first_of(id, paths)
+    };
+    declared(title, spec).map(|column| ColumnDef {
+        status: true,
+        ..column
+    })
 }
 
 pub fn columns_for(kind: &ResourceKind, contributions: &ContributionSet) -> KindColumns {
@@ -99,12 +127,32 @@ pub fn columns_for(kind: &ResourceKind, contributions: &ContributionSet) -> Kind
                 ColumnSource::Path { path } => {
                     columns
                         .declared
-                        .extend(declared(&column.id, &column.title, &[path], false));
+                        .extend(path_column(&column.id, &column.title, path));
                 }
                 ColumnSource::Status { paths } => {
                     columns
                         .declared
-                        .extend(declared(&column.id, &column.title, paths, true));
+                        .extend(status_column(kind, &column.id, &column.title, paths));
+                }
+                ColumnSource::PodContainers | ColumnSource::PodRestarts if !is_pod(kind) => {
+                    tracing::warn!(
+                        column = %column.id,
+                        kind = %kind.kind,
+                        "skipping column, which is only for pods"
+                    );
+                }
+                ColumnSource::PodContainers => {
+                    let spec = Ok(ColumnSpec::pod_containers(&column.id));
+                    columns
+                        .declared
+                        .extend(declared(&column.title, spec).map(|column| ColumnDef {
+                            containers: true,
+                            ..column
+                        }));
+                }
+                ColumnSource::PodRestarts => {
+                    let spec = Ok(ColumnSpec::pod_restarts(&column.id));
+                    columns.declared.extend(declared(&column.title, spec));
                 }
                 ColumnSource::Computed => columns.computed.push(ComputedColumn {
                     extension: extension.clone(),
@@ -117,19 +165,18 @@ pub fn columns_for(kind: &ResourceKind, contributions: &ContributionSet) -> Kind
     for column in &kind.printer_columns {
         // The table always shows these two itself.
         if column.name != "Name" && column.name != "Age" {
-            columns.declared.extend(declared(
-                &column.name,
-                &column.name,
-                &[&column.path],
-                is_status_name(&column.name),
-            ));
+            let (name, path) = (&column.name, &column.path);
+            columns.declared.extend(if is_status_name(name) {
+                status_column(kind, name, name, &[path])
+            } else {
+                path_column(name, name, path)
+            });
         }
     }
-    columns.declared.extend(declared(
+    columns.declared.extend(path_column(
         "created",
         &t!("column.created"),
-        &[".metadata.creationTimestamp"],
-        false,
+        ".metadata.creationTimestamp",
     ));
     columns
 }
@@ -331,6 +378,33 @@ mod tests {
             .iter()
             .map(|column| &*column.title)
             .collect()
+    }
+
+    #[test]
+    fn pod_columns_are_skipped_on_any_other_kind() {
+        let columns = |name: &str| {
+            let column = |id: &str, source| ColumnContribution {
+                id: id.to_lowercase(),
+                title: id.into(),
+                kind: KindRef::new("", name),
+                source,
+            };
+            columns_for(
+                &kind("", name, vec![]),
+                &set(Contributions {
+                    columns: vec![
+                        column("Containers", ColumnSource::PodContainers),
+                        column("Restarts", ColumnSource::PodRestarts),
+                    ],
+                    ..Default::default()
+                }),
+            )
+        };
+        assert_eq!(
+            titles(&columns("Pod")),
+            ["Containers", "Restarts", "Created"]
+        );
+        assert_eq!(titles(&columns("Service")), ["Created"]);
     }
 
     #[test]

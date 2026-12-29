@@ -12,12 +12,13 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, IndexPath, Sizable as _,
+        ActiveTheme as _, Icon, IndexPath, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         combobox::{Combobox, ComboboxEvent, ComboboxState},
         input::{Input, InputEvent, InputState},
         menu::{PopupMenu, PopupMenuItem},
+        scroll::{Scrollbar, ScrollbarMode},
         searchable_list::SearchableVec,
         table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
         tooltip::Tooltip,
@@ -28,7 +29,8 @@ use gpui_kit::{
 use kubepulse_cluster::{ObjectTarget, ResourceKind};
 use kubepulse_extension_api::{ClusterRef, ExtensionRequest, ExtensionResponse, ObjectRef};
 use kubepulse_store::{
-    Cell, LabelSelector, Row, Snapshot, SortDirection, SortKey, View, ViewQuery,
+    Cell, Containers, LabelSelector, Restarts, Row, Snapshot, SortDirection, SortKey, View,
+    ViewQuery,
 };
 
 use chrono::{DateTime, Utc};
@@ -44,14 +46,18 @@ use crate::{
     },
     identity::ClusterKey,
     object_dialog::Operation,
+    pod_health::{
+        SQUARE, SQUARE_GAP, containers_text, explained, hidden_text, last_restart_text,
+        recent_restarts_text, squares, status_badge, status_cell_tone,
+    },
     services::ClusterServices,
-    status::{TAG_BORDER, TAG_PADDING_REMS, TAG_TEXT_REMS, Tone, status_tag, status_tone},
+    status::{TAG_BORDER, TAG_PADDING_REMS, TAG_TEXT_REMS, Tone, tone_color},
 };
 
 const PENDING_CELL: &str = "…";
 
 const SELECT_COLUMN: usize = 0;
-const ACTIONS_COLUMN: usize = 1;
+const NAME_COLUMN: usize = 1;
 const SELECT_WIDTH: f32 = 40.;
 /// The actions column's xsmall icon buttons, and the gap between them.
 const ACTION_BUTTON_REMS: f32 = 1.25;
@@ -75,6 +81,7 @@ pub enum ColumnRole {
     Name,
     Namespace,
     Status,
+    Containers,
     Timestamp,
     Text,
 }
@@ -95,6 +102,7 @@ impl ColumnRole {
             Self::Name => (240., 120., 480.),
             Self::Namespace => (140., 80., 280.),
             Self::Status => (130., 80., 240.),
+            Self::Containers => (110., 60., 240.),
             Self::Timestamp => (90., 60., 160.),
             Self::Text => (110., 60., 320.),
         };
@@ -104,13 +112,15 @@ impl ColumnRole {
 
 /// The role of each table column, in table order.
 pub fn column_roles(namespaced: bool, columns: &KindColumns) -> Vec<ColumnRole> {
-    let mut roles = vec![ColumnRole::Control, ColumnRole::Control, ColumnRole::Name];
+    let mut roles = vec![ColumnRole::Control, ColumnRole::Name];
     if namespaced {
         roles.push(ColumnRole::Namespace);
     }
     roles.extend(columns.declared.iter().map(|column| {
         if column.status {
             ColumnRole::Status
+        } else if column.containers {
+            ColumnRole::Containers
         } else if column.timestamp {
             ColumnRole::Timestamp
         } else {
@@ -118,6 +128,7 @@ pub fn column_roles(namespaced: bool, columns: &KindColumns) -> Vec<ColumnRole> 
         }
     }));
     roles.extend(columns.computed.iter().map(|_| ColumnRole::Text));
+    roles.push(ColumnRole::Control);
     roles
 }
 
@@ -130,8 +141,7 @@ fn table_columns(
 ) -> (Vec<Column>, Vec<ColumnRole>) {
     let actions_width = actions_width(row_actions(kind).len(), window.rem_size());
     let mut table_columns = vec![
-        control_column("select", SELECT_WIDTH),
-        control_column("actions", actions_width),
+        control_column("select", SELECT_WIDTH).fixed_left(),
         Column::new("name", t!("column.name").to_string()).sortable(),
     ];
     if kind.namespaced {
@@ -144,6 +154,7 @@ fn table_columns(
     for column in &columns.computed {
         table_columns.push(Column::new(column.id.clone(), column.title.clone()));
     }
+    table_columns.push(control_column("actions", actions_width).fixed_right().p_0());
     let roles = column_roles(kind.namespaced, columns);
     let table_columns = table_columns
         .into_iter()
@@ -276,33 +287,89 @@ fn row_actions(kind: &ResourceKind) -> &'static [RowAction] {
 fn control_column(key: &'static str, width: f32) -> Column {
     Column::new(key, "")
         .width(px(width))
-        .fixed_left()
         .movable(false)
         .resizable(false)
         .selectable(false)
 }
 
-/// Exactly the buttons of `actions` actions, the gaps between them, and the
-/// cell padding.
+/// Exactly the buttons of `actions` actions and the gaps between them.
 fn actions_width(actions: usize, rem: Pixels) -> f32 {
     let buttons = actions as f32 * ACTION_BUTTON_REMS;
     let gaps = actions.saturating_sub(1) as f32 * ACTION_GAP_REMS;
-    (f32::from(rem) * (buttons + gaps) + 2. * CELL_PADDING).ceil()
+    f32::from(rem) * (buttons + gaps)
 }
 
 fn display_only_checkbox(id: impl Into<ElementId>, checked: bool) -> Checkbox {
     Checkbox::new(id).checked(checked).tab_stop(false)
 }
 
-type NamespacePicker = ComboboxState<SearchableVec<String>>;
+/// A containers cell as drawn: the squares, the gaps, and the hidden count.
+pub fn containers_width(containers: &Containers, window: &Window, cx: &App) -> Pixels {
+    let (shown, hidden) = squares(containers);
+    let squares = shown.len() as f32 * (SQUARE + SQUARE_GAP) - SQUARE_GAP;
+    let hidden = hidden.map_or(px(0.), |(hidden, _)| {
+        px(SQUARE_GAP) + text_width(&hidden_text(hidden), CELL_TEXT_REMS, window, cx)
+    });
+    px(squares) + hidden
+}
 
-pub fn cell_text(cell: Option<&Cell>) -> String {
-    match cell {
-        Some(Cell::Text(text)) => text.to_string(),
-        Some(Cell::Number(number)) => number.to_string(),
-        _ => String::new(),
+fn render_containers(
+    row_ix: usize,
+    col_ix: usize,
+    containers: &Containers,
+    cx: &App,
+) -> AnyElement {
+    let (shown, hidden) = squares(containers);
+    let squares = shown.into_iter().enumerate().map(|(index, tone)| {
+        div()
+            .id(SharedString::from(format!("container-{row_ix}:{index}")))
+            .flex_none()
+            .size(px(SQUARE))
+            .rounded(px(SQUARE_GAP))
+            .bg(tone_color(tone, cx))
+            .test_support()
+    });
+    let hidden = hidden.map(|(count, tone)| {
+        div()
+            .id(SharedString::from(format!("containers-hidden-{row_ix}")))
+            .flex_none()
+            .text_color(tone_color(tone, cx))
+            .child(hidden_text(count))
+            .test_support()
+    });
+    let id = SharedString::from(format!("containers-{row_ix}:{col_ix}"));
+    explained(id, containers_text(containers))
+        .flex()
+        .items_center()
+        .gap(px(SQUARE_GAP))
+        .children(squares)
+        .children(hidden)
+        .test_support()
+        .into_any_element()
+}
+
+fn render_restarts(row_ix: usize, col_ix: usize, restarts: &Restarts, cx: &App) -> AnyElement {
+    let text = match recent_restarts_text(restarts, Utc::now()) {
+        Some(recent) => div()
+            .text_color(tone_color(Tone::Warning, cx))
+            .child(recent),
+        None => div().child(restarts.total.to_string()),
+    }
+    .w_full()
+    .overflow_hidden()
+    .text_ellipsis();
+    let id = SharedString::from(format!("restarts-{row_ix}:{col_ix}"));
+    match last_restart_text(restarts) {
+        Some(last) => explained(id, last)
+            .w_full()
+            .child(text)
+            .test_support()
+            .into_any_element(),
+        None => text.into_any_element(),
     }
 }
+
+type NamespacePicker = ComboboxState<SearchableVec<String>>;
 
 /// A computed value and the row it was computed for. A change replaces the row,
 /// which is how an out-of-date value is noticed.
@@ -331,21 +398,22 @@ pub struct RowsDelegate {
 }
 
 impl RowsDelegate {
-    /// The columns before the declared ones: the checkbox, the actions, the
-    /// name, and for namespaced kinds the namespace.
+    /// The columns before the declared ones: the checkbox, the name, and for
+    /// namespaced kinds the namespace.
     fn leading_columns(&self) -> usize {
-        if self.namespaced { 4 } else { 3 }
+        if self.namespaced { 3 } else { 2 }
     }
 
-    fn name_column(&self) -> usize {
-        ACTIONS_COLUMN + 1
+    /// The last column, pinned to the right edge.
+    fn actions_column(&self) -> usize {
+        self.table_columns.len() - 1
     }
 
     fn sort_key(&self, col_ix: usize) -> Option<SortKey> {
         let lead = self.leading_columns();
         match col_ix {
-            SELECT_COLUMN | ACTIONS_COLUMN => None,
-            index if index == self.name_column() => Some(SortKey::Name),
+            SELECT_COLUMN => None,
+            NAME_COLUMN => Some(SortKey::Name),
             index if index < lead => Some(SortKey::Namespace),
             index if index - lead < self.columns.declared.len() => {
                 Some(SortKey::Column(index - lead))
@@ -365,7 +433,13 @@ impl RowsDelegate {
         self.roles.get(col_ix) == Some(&ColumnRole::Timestamp)
     }
 
-    /// What a cell shows: a time as its age, anything else as received.
+    fn cell(&self, row_ix: usize, col_ix: usize) -> Option<&Cell> {
+        let index = col_ix.checked_sub(self.leading_columns())?;
+        self.rows.get(row_ix)?.cells.get(index)
+    }
+
+    /// What a cell shows: a time as its age, a restart count with the age of a
+    /// recent restart, and anything else as received.
     pub fn display_text(
         &self,
         row_ix: usize,
@@ -373,6 +447,11 @@ impl RowsDelegate {
         now: DateTime<Utc>,
         cx: &App,
     ) -> String {
+        if let Some(Cell::Restarts(restarts)) = self.cell(row_ix, col_ix)
+            && let Some(recent) = recent_restarts_text(restarts, now)
+        {
+            return recent;
+        }
         let text = self.cell_text(row_ix, col_ix, cx);
         if self.is_timestamp_column(col_ix) {
             age(&text, now).unwrap_or(text)
@@ -381,10 +460,17 @@ impl RowsDelegate {
         }
     }
 
-    /// How a status cell is colored, or `None` for any other cell.
-    pub fn cell_tone(&self, row_ix: usize, col_ix: usize, cx: &App) -> Option<Tone> {
-        let text = self.cell_text(row_ix, col_ix, cx);
-        (self.is_status_column(col_ix) && !text.is_empty()).then(|| status_tone(&text))
+    /// How a status or a recent restart is colored, or `None` for any other
+    /// cell.
+    pub fn cell_tone(&self, row_ix: usize, col_ix: usize) -> Option<Tone> {
+        match self.cell(row_ix, col_ix)? {
+            Cell::Empty => None,
+            cell if self.is_status_column(col_ix) => Some(status_cell_tone(cell)),
+            Cell::Restarts(restarts) => {
+                recent_restarts_text(restarts, Utc::now()).map(|_| Tone::Warning)
+            }
+            _ => None,
+        }
     }
 
     pub fn checked(&self) -> &HashSet<Arc<str>> {
@@ -473,6 +559,7 @@ impl RowsDelegate {
         let row = self.rows.get(row_ix).cloned();
         let browser = self.browser.clone();
         div()
+            .size_full()
             .flex()
             .items_center()
             .gap_1()
@@ -516,14 +603,29 @@ impl RowsDelegate {
 
     /// The widest of the column's header and its longest values.
     fn content_width(&self, col_ix: usize, window: &Window, cx: &App) -> Pixels {
+        let header = header_width(&self.table_columns[col_ix], window, cx);
+        if self.roles[col_ix] == ColumnRole::Containers {
+            return self.containers_width(col_ix, window, cx).max(header);
+        }
         let status = self.is_status_column(col_ix);
         self.longest_values(col_ix, cx)
             .iter()
             .map(|text| value_width(text, status, window, cx))
-            .fold(
-                header_width(&self.table_columns[col_ix], window, cx),
-                Pixels::max,
-            )
+            .fold(header, Pixels::max)
+    }
+
+    /// The widest containers cell. Cells with equally many containers are
+    /// equally wide, so each number is measured once.
+    fn containers_width(&self, col_ix: usize, window: &Window, cx: &App) -> Pixels {
+        let mut measured = HashSet::new();
+        (0..self.rows.len())
+            .filter_map(|row_ix| match self.cell(row_ix, col_ix) {
+                Some(Cell::Containers(containers)) => Some(containers),
+                _ => None,
+            })
+            .filter(|containers| measured.insert(containers.0.len()))
+            .map(|containers| containers_width(containers, window, cx))
+            .fold(px(0.), Pixels::max)
     }
 
     fn computed_cell(&self, column: usize, row: &Arc<Row>) -> Option<&str> {
@@ -645,12 +747,25 @@ impl TableDelegate for RowsDelegate {
     ) -> impl IntoElement {
         match col_ix {
             SELECT_COLUMN => self.render_row_checkbox(row_ix, cx).into_any_element(),
-            ACTIONS_COLUMN => self.render_row_actions(row_ix).into_any_element(),
+            index if index == self.actions_column() => {
+                self.render_row_actions(row_ix).into_any_element()
+            }
             _ => {
+                match self.cell(row_ix, col_ix) {
+                    Some(Cell::Containers(containers)) => {
+                        return render_containers(row_ix, col_ix, containers, cx);
+                    }
+                    Some(Cell::Restarts(restarts)) => {
+                        return render_restarts(row_ix, col_ix, restarts, cx);
+                    }
+                    Some(cell) if self.is_status_column(col_ix) && *cell != Cell::Empty => {
+                        let id = SharedString::from(format!("issues-{row_ix}:{col_ix}"));
+                        return status_badge(id, cell);
+                    }
+                    _ => {}
+                }
                 let text = self.cell_text(row_ix, col_ix, cx);
-                if self.is_status_column(col_ix) && !text.is_empty() {
-                    status_tag(text).into_any_element()
-                } else if self.is_timestamp_column(col_ix)
+                if self.is_timestamp_column(col_ix)
                     && let Some(age) = age(&text, Utc::now())
                 {
                     let exact: SharedString = text.into();
@@ -706,10 +821,15 @@ impl TableDelegate for RowsDelegate {
         let lead = self.leading_columns();
         let declared = self.columns.declared.len();
         match col_ix {
-            SELECT_COLUMN | ACTIONS_COLUMN => String::new(),
-            index if index == self.name_column() => row.name.to_string(),
+            SELECT_COLUMN => String::new(),
+            index if index == self.actions_column() => String::new(),
+            NAME_COLUMN => row.name.to_string(),
             index if index < lead => row.namespace.as_deref().unwrap_or_default().to_owned(),
-            index if index - lead < declared => cell_text(row.cells.get(index - lead)),
+            index if index - lead < declared => row
+                .cells
+                .get(index - lead)
+                .map(|cell| cell.text().into_owned())
+                .unwrap_or_default(),
             index => self
                 .computed_cell(index - lead - declared, row)
                 .unwrap_or(PENDING_CELL)
@@ -1075,8 +1195,8 @@ impl ResourceBrowser {
         let lead = self.table.read(cx).delegate().leading_columns();
         let sorted = sort.map(|(key, direction)| {
             let index = match key {
-                SortKey::Name => ACTIONS_COLUMN + 1,
-                SortKey::Namespace => ACTIONS_COLUMN + 2,
+                SortKey::Name => NAME_COLUMN,
+                SortKey::Namespace => NAME_COLUMN + 1,
                 SortKey::Column(index) => lead + index,
             };
             let ascending = direction == SortDirection::Ascending;
@@ -1291,7 +1411,7 @@ impl ResourceBrowser {
             self.fitted = true;
             // Computed columns are fitted once their values arrive.
             let first_computed = self.computed_column(0, cx);
-            self.fit_columns(ACTIONS_COLUMN + 1..first_computed, window, cx);
+            self.fit_columns(NAME_COLUMN..first_computed, window, cx);
         }
         self.sync_selection(cx);
         self.request_computed(cx);
@@ -1491,7 +1611,9 @@ impl Render for ResourceBrowser {
         };
         let denied = snapshot.denied.clone();
         let muted = cx.theme().muted_foreground;
-        let checked = self.table.read(cx).delegate().checked.len();
+        let table = self.table.read(cx);
+        let checked = table.delegate().checked.len();
+        let scroll = table.vertical_scroll_handle.clone();
         div()
             .id("resource-browser")
             .size_full()
@@ -1605,7 +1727,9 @@ impl Render for ResourceBrowser {
             }))
             .child(
                 div()
+                    .flex()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
                     // The table passes Escape on when the open row is off screen.
                     .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
@@ -1613,7 +1737,37 @@ impl Render for ResourceBrowser {
                             cx.emit(BrowserEvent::Close);
                         }
                     }))
-                    .child(DataTable::new(&self.table)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(DataTable::new(&self.table).scrollbar_visible(false, true)),
+                    )
+                    // The table draws its scrollbar over its last column, which
+                    // is the row actions, so this one sits beside it.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .h_full()
+                            .w(Scrollbar::width())
+                            .child(div().flex_none().h(Size::default().table_row_height()))
+                            .child(
+                                div()
+                                    .id("table-scrollbar")
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(
+                                        Scrollbar::vertical(&scroll)
+                                            .viewport_from_layout()
+                                            .mode(ScrollbarMode::Always),
+                                    )
+                                    .test_support(),
+                            ),
+                    ),
             )
     }
 }
@@ -1686,7 +1840,7 @@ mod tests {
         assert_eq!(
             column_roles(true, &columns),
             [
-                Control, Control, Name, Namespace, Status, Text, Timestamp, Text
+                Control, Name, Namespace, Status, Text, Timestamp, Text, Control
             ]
         );
     }
@@ -1705,7 +1859,7 @@ mod tests {
         assert_eq!(
             column_roles(true, &columns),
             [
-                Control, Control, Name, Namespace, Text, Timestamp, Timestamp
+                Control, Name, Namespace, Text, Timestamp, Timestamp, Control
             ]
         );
     }
@@ -1728,7 +1882,7 @@ mod tests {
         );
         assert_eq!(
             column_roles(false, &columns),
-            [Control, Control, Name, Status, Text, Timestamp, Timestamp]
+            [Control, Name, Status, Text, Timestamp, Timestamp, Control]
         );
     }
 }

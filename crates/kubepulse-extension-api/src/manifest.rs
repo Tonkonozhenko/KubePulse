@@ -127,6 +127,12 @@ pub enum ColumnSource {
     /// A status. The host shows the first path with a value, without calling
     /// the extension, and chooses its color from the text.
     Status { paths: Vec<String> },
+    /// A pod's containers, as one colored square each. Only for pods.
+    /// The host evaluates it without calling the extension.
+    PodContainers,
+    /// A pod's restarts over its containers, and how recent the last one was.
+    /// Only for pods. The host evaluates it without calling the extension.
+    PodRestarts,
     /// Requested from the extension for visible rows only, with
     /// [`ExtensionRequest::ComputeColumn`](crate::ExtensionRequest::ComputeColumn).
     Computed,

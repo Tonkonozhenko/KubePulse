@@ -74,6 +74,18 @@ fn manifest() -> Manifest {
                     },
                 },
                 ColumnContribution {
+                    id: "p".into(),
+                    title: "P".into(),
+                    kind: KindRef::new("", "Pod"),
+                    source: ColumnSource::PodContainers,
+                },
+                ColumnContribution {
+                    id: "r".into(),
+                    title: "R".into(),
+                    kind: KindRef::new("", "Pod"),
+                    source: ColumnSource::PodRestarts,
+                },
+                ColumnContribution {
                     id: "d".into(),
                     title: "D".into(),
                     kind: kind(),
