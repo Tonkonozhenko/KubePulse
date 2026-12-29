@@ -2,7 +2,14 @@
 
 use std::io::{Read, Write};
 
+#[cfg(unix)]
+use filedescriptor::FileDescriptor;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+#[cfg(unix)]
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    io::retry_on_intr,
+};
 use tokio::{select, sync::watch, task::spawn_blocking};
 use tokio_util::sync::CancellationToken;
 
@@ -124,17 +131,13 @@ type Handles<Stopping> = (Box<dyn Read + Send>, Box<dyn Write + Send>, Stopping)
 /// to close, whichever comes first.
 #[cfg(unix)]
 fn handles(master: &dyn MasterPty) -> std::io::Result<Handles<std::io::PipeWriter>> {
-    use std::os::fd::BorrowedFd;
-
     let fd = master
         .as_raw_fd()
         .expect("a terminal master has a descriptor");
-    // The master outlives this borrow.
-    let fd = unsafe { BorrowedFd::borrow_raw(fd) };
     let (stopped, stopping) = std::io::pipe()?;
     let clone = || -> std::io::Result<_> {
         Ok(Stoppable {
-            terminal: fd.try_clone_to_owned()?.into(),
+            terminal: FileDescriptor::dup(&fd).map_err(std::io::Error::other)?,
             stopped: stopped.try_clone()?,
         })
     };
@@ -154,38 +157,19 @@ fn handles(master: &dyn MasterPty) -> Result<Handles<()>, String> {
 
 #[cfg(unix)]
 struct Stoppable {
-    terminal: std::fs::File,
+    terminal: FileDescriptor,
     stopped: std::io::PipeReader,
 }
 
 #[cfg(unix)]
 impl Stoppable {
-    fn wait(&self, events: libc::c_short) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
-
+    fn wait(&self, events: PollFlags) -> std::io::Result<()> {
         let mut fds = [
-            libc::pollfd {
-                fd: self.terminal.as_raw_fd(),
-                events,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: self.stopped.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            PollFd::new(&self.terminal, events),
+            PollFd::new(&self.stopped, PollFlags::IN),
         ];
-        loop {
-            // The descriptors stay open for the call.
-            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } >= 0 {
-                break;
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-        if fds[1].revents != 0 {
+        retry_on_intr(|| poll(&mut fds, None))?;
+        if !fds[1].revents().is_empty() {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         Ok(())
@@ -195,7 +179,7 @@ impl Stoppable {
 #[cfg(unix)]
 impl Read for Stoppable {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.wait(libc::POLLIN)?;
+        self.wait(PollFlags::IN)?;
         self.terminal.read(buffer)
     }
 }
@@ -203,7 +187,7 @@ impl Read for Stoppable {
 #[cfg(unix)]
 impl Write for Stoppable {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.wait(libc::POLLOUT)?;
+        self.wait(PollFlags::OUT)?;
         self.terminal.write(bytes)
     }
 

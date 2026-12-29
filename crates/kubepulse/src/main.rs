@@ -57,5 +57,8 @@ fn adopt_login_shell_path() {
     }
     let path = env::join_paths(entries).expect("PATH entries come from PATH values");
     // SAFETY: runs before the UI and the async runtime start any other thread.
-    unsafe { env::set_var("PATH", path) };
+    #[allow(unsafe_code)]
+    unsafe {
+        env::set_var("PATH", path)
+    };
 }
