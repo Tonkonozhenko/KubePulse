@@ -415,15 +415,53 @@ async fn discovery_attaches_printer_columns_from_definitions() {
     let mut resources = sessions.session("a").unwrap().subscribe_resources();
     let kinds = time::timeout(
         WAIT,
-        resources.wait_for(|kinds| kinds.iter().any(|k| k.kind == "Widget")),
+        resources.wait_for(|kinds| {
+            kinds
+                .iter()
+                .any(|k| k.kind == "Widget" && !k.printer_columns.is_empty())
+        }),
     )
     .await
-    .expect("the kind should appear")
+    .expect("the kind and its columns should appear")
     .unwrap()
     .clone();
     let widget = kinds.iter().find(|k| k.kind == "Widget").unwrap();
     assert_eq!(widget.printer_columns[0].name, "Size");
     assert_eq!(widget.printer_columns[0].path, ".spec.size");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kinds_are_served_while_definitions_are_still_being_read() {
+    let server = api_server().await;
+    get(
+        "/apis",
+        json(r#"{"kind":"APIGroupList","apiVersion":"v1","groups":[]}"#),
+    )
+    .mount(&server)
+    .await;
+    get(
+        "/apis/apiextensions.k8s.io/v1/customresourcedefinitions",
+        json("{}").set_delay(Duration::from_secs(600)),
+    )
+    .mount(&server)
+    .await;
+
+    let dir = temp();
+    let list = kubeconfig(dir.path(), &[("a", &server.uri(), Auth::None)]);
+    let options = kubepulse_cluster::SessionOptions {
+        discovery_timeout: Duration::from_secs(600),
+        ..fast_options()
+    };
+    let mut sessions = SessionManager::new(list_channel(list), options);
+    sessions.connect("a").unwrap();
+    let mut resources = sessions.session("a").unwrap().subscribe_resources();
+    time::timeout(
+        WAIT,
+        resources.wait_for(|kinds| kinds.iter().any(|k| k.kind == "Pod")),
+    )
+    .await
+    .expect("the kinds should not wait for definitions")
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

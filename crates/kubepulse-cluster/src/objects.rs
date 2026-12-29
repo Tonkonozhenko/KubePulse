@@ -21,12 +21,26 @@ use crate::{
     session::ResourceKind,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ObjectTarget {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
     pub name: String,
 }
+
+/// Two targets are equal if they name the same object. A kind's columns can
+/// arrive after a target is made, and do not change which object it is.
+impl PartialEq for ObjectTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind.group == other.kind.group
+            && self.kind.version == other.kind.version
+            && self.kind.plural == other.kind.plural
+            && self.namespace == other.namespace
+            && self.name == other.name
+    }
+}
+
+impl Eq for ObjectTarget {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ObjectError {

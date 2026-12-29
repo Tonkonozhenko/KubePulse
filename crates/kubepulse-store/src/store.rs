@@ -5,7 +5,7 @@
 //! update rate rather than falling behind.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
@@ -100,7 +100,9 @@ struct Inner {
     source: Arc<dyn WatchSource>,
     columns: ColumnResolver,
     options: StoreOptions,
-    kinds: Mutex<HashMap<String, mpsc::UnboundedSender<Command>>>,
+    /// By the whole kind, because rows hold cells only for the columns their
+    /// kind had. Views of a kind with other columns get their own rows.
+    kinds: Mutex<BTreeMap<ResourceKind, mpsc::UnboundedSender<Command>>>,
     next_view: AtomicU64,
 }
 
@@ -128,7 +130,6 @@ impl ClusterStore {
     pub fn view(&self, kind: &ResourceKind, query: ViewQuery) -> View {
         let id = self.inner.next_view.fetch_add(1, Ordering::Relaxed);
         let (snapshot_tx, snapshot) = watch::channel(Arc::new(Snapshot::default()));
-        let key = format!("{}/{}/{}", kind.group, kind.version, kind.plural);
 
         // Holding the lock across the send keeps this ordered against a kind
         // releasing itself, so an attach cannot land on a task that is exiting.
@@ -138,10 +139,9 @@ impl ClusterStore {
             query,
             snapshot: snapshot_tx,
         };
-        let commands = kinds.entry(key.clone()).or_insert_with(|| {
+        let commands = kinds.entry(kind.clone()).or_insert_with(|| {
             let (commands, receiver) = mpsc::unbounded_channel();
             tokio::spawn(run_kind(
-                key,
                 kind.clone(),
                 Arc::downgrade(&self.inner),
                 receiver,
@@ -253,7 +253,6 @@ impl Cache {
 }
 
 async fn run_kind(
-    key: String,
     kind: ResourceKind,
     inner: Weak<Inner>,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -318,7 +317,7 @@ async fn run_kind(
                 let Some(inner) = inner.upgrade() else { break };
                 let mut kinds = inner.kinds.lock().expect("store lock");
                 if commands.is_empty() {
-                    kinds.remove(&key);
+                    kinds.remove(&kind);
                     break;
                 }
                 release_at = None;

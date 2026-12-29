@@ -67,7 +67,8 @@ pub struct SessionOptions {
     pub auth_timeout: Duration,
     pub health_interval: Duration,
     pub discovery_interval: Duration,
-    /// Limit for one discovery refresh, which can take many requests.
+    /// Limit for reading the served kinds, and again for reading custom
+    /// resource definitions. Each can take many requests.
     pub discovery_timeout: Duration,
     pub reconnect_min_delay: Duration,
     pub reconnect_max_delay: Duration,
@@ -489,27 +490,45 @@ async fn keep_resources_current(
                 }
             }
         }
-        match time::timeout(options.discovery_timeout, discover(&client, &mut columns)).await {
-            Ok(Ok(kinds)) => {
-                resources.send_if_modified(|current| {
-                    let changed = **current != kinds;
-                    if changed {
-                        *current = Arc::new(kinds);
-                    }
-                    changed
-                });
-            }
+        let mut kinds = match time::timeout(options.discovery_timeout, discover(&client)).await {
+            Ok(Ok(kinds)) => kinds,
             // The last known kinds stay in place until a refresh succeeds.
-            Ok(Err(error)) => tracing::warn!(error = %describe(&error), "discovery failed"),
-            Err(_) => tracing::warn!("discovery timed out"),
+            Ok(Err(error)) => {
+                tracing::warn!(error = %describe(&error), "discovery failed");
+                continue;
+            }
+            Err(_) => {
+                tracing::warn!("discovery timed out");
+                continue;
+            }
+        };
+        // Definitions can take far longer to read than the kinds, so the kinds
+        // are usable first, with the columns known so far.
+        columns.attach(&mut kinds);
+        publish_kinds(&resources, kinds.clone());
+        let refresh = refresh_printer_columns(&client, &mut columns);
+        if time::timeout(options.discovery_timeout, refresh)
+            .await
+            .is_err()
+        {
+            tracing::warn!("reading custom resource definitions timed out");
         }
+        columns.attach(&mut kinds);
+        publish_kinds(&resources, kinds);
     }
 }
 
-async fn discover(
-    client: &Client,
-    columns: &mut PrinterColumns,
-) -> Result<Vec<ResourceKind>, kube::Error> {
+fn publish_kinds(resources: &watch::Sender<Arc<Vec<ResourceKind>>>, kinds: Vec<ResourceKind>) {
+    resources.send_if_modified(|current| {
+        let changed = **current != kinds;
+        if changed {
+            *current = Arc::new(kinds);
+        }
+        changed
+    });
+}
+
+async fn discover(client: &Client) -> Result<Vec<ResourceKind>, kube::Error> {
     // Servers without aggregated discovery need one request per group. Some
     // answer the aggregated request with an empty list rather than an error, and
     // every real cluster serves the core group, so its absence also falls back.
@@ -531,19 +550,7 @@ async fn discover(
             });
         }
     }
-    refresh_printer_columns(client, columns).await;
-    Ok(kinds
-        .into_iter()
-        .map(|mut kind| {
-            let key = (
-                kind.group.clone(),
-                kind.plural.clone(),
-                kind.version.clone(),
-            );
-            kind.printer_columns = columns.by_kind.get(&key).cloned().unwrap_or_default();
-            kind
-        })
-        .collect())
+    Ok(kinds.into_iter().collect())
 }
 
 #[derive(Default)]
@@ -552,6 +559,19 @@ struct PrinterColumns {
     versions: Vec<(Option<String>, Option<String>)>,
     /// Columns by group, plural, and version.
     by_kind: HashMap<(String, String, String), Vec<PrinterColumn>>,
+}
+
+impl PrinterColumns {
+    fn attach(&self, kinds: &mut [ResourceKind]) {
+        for kind in kinds {
+            let key = (
+                kind.group.clone(),
+                kind.plural.clone(),
+                kind.version.clone(),
+            );
+            kind.printer_columns = self.by_kind.get(&key).cloned().unwrap_or_default();
+        }
+    }
 }
 
 /// Definitions reduced to what columns need. Schemas are most of a definition's

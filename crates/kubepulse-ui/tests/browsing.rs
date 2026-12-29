@@ -593,6 +593,59 @@ fn a_custom_resource_shows_its_declared_columns(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn columns_that_arrive_late_join_an_open_table(cx: &mut TestAppContext) {
+    let widgets = [("big", "2026-01-01"), ("small", "2026-01-02")].map(|(name, day)| {
+        let data = json!({
+            "metadata": {"creationTimestamp": format!("{day}T00:00:00Z")},
+            "spec": {"size": 7},
+        });
+        raw(name, Some("ns"), data)
+    });
+    let source = Arc::new(ScriptedSource::default().with("Widget", widgets.to_vec()));
+    let services = Arc::new(FakeServices::new(source, ContributionSet::default()));
+    let plain = kind("example.com", "Widget", "widgets", true);
+    let mut harness = harness(cx, services, vec![plain.clone()], false);
+    harness.open_kind(&plain);
+    harness.wait_for_rows(2);
+    assert_eq!(harness.cells(1).0, ["Name", "Namespace", "Created"]);
+
+    // Newest first. Created moves when Size arrives before it.
+    let created = (SortKey::Column(0), SortDirection::Descending);
+    harness.update_browser(|browser, cx| {
+        browser.set_filter("big", cx);
+        browser.set_sort(Some(created), cx);
+    });
+    harness.wait_for_rows(1);
+    let browser = harness.browser();
+    harness.check(0);
+
+    let status = connected(CONTEXT, vec![widget_kind()]);
+    harness.state.send_replace(state(status));
+    wait_until(harness.cx, "the new column", |cx| {
+        cx.update(|_, cx| {
+            let table = browser.read(cx).table().read(cx);
+            table.dump_range(0..1, cx).0.contains(&"Size".to_owned())
+        })
+    });
+    harness.wait_for_rows(1);
+
+    let (headers, rows) = harness.cells(1);
+    assert_eq!(headers, ["Name", "Namespace", "Size", "Created"]);
+    assert_eq!(rows[0][..3], ["big", "ns", "7"]);
+    assert_eq!(harness.checked(), ["big"]);
+
+    harness.update_browser(|browser, cx| browser.set_filter("", cx));
+    harness.wait_for_rows(2);
+    let shown: Vec<_> = harness
+        .cells(2)
+        .1
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
+    assert_eq!(shown, ["small", "big"]);
+}
+
+#[gpui_kit::test]
 fn a_definition_installed_while_connected_joins_the_navigation(cx: &mut TestAppContext) {
     let services = Arc::new(FakeServices::idle());
     let mut harness = harness(cx, services, vec![pod_kind()], false);

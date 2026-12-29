@@ -33,6 +33,7 @@ use kubepulse_store::{
 
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
+use tokio::sync::watch;
 
 use crate::{
     age::age,
@@ -118,6 +119,46 @@ pub fn column_roles(namespaced: bool, columns: &KindColumns) -> Vec<ColumnRole> 
     }));
     roles.extend(columns.computed.iter().map(|_| ColumnRole::Text));
     roles
+}
+
+/// The table's columns at their initial widths, and their roles.
+fn table_columns(
+    kind: &ResourceKind,
+    columns: &KindColumns,
+    window: &Window,
+    cx: &App,
+) -> (Vec<Column>, Vec<ColumnRole>) {
+    let actions_width = actions_width(row_actions(kind).len(), window.rem_size());
+    let mut table_columns = vec![
+        control_column("select", SELECT_WIDTH),
+        control_column("actions", actions_width),
+        Column::new("name", t!("column.name").to_string()).sortable(),
+    ];
+    if kind.namespaced {
+        table_columns.push(Column::new("namespace", t!("column.namespace").to_string()).sortable());
+    }
+    for column in &columns.declared {
+        table_columns
+            .push(Column::new(column.spec.id.to_string(), column.title.to_string()).sortable());
+    }
+    for column in &columns.computed {
+        table_columns.push(Column::new(column.id.clone(), column.title.clone()));
+    }
+    let roles = column_roles(kind.namespaced, columns);
+    let table_columns = table_columns
+        .into_iter()
+        .zip(&roles)
+        .map(|(column, role)| match role.widths() {
+            None => column,
+            Some(widths) => {
+                let header = header_width(&column, window, cx) + px(2. * CELL_PADDING);
+                column
+                    .min_width(px(widths.min))
+                    .width(px(widths.initial).max(header.ceil()))
+            }
+        })
+        .collect();
+    (table_columns, roles)
 }
 
 /// How wide `text` is drawn in the theme's font at `size` rems.
@@ -706,6 +747,8 @@ pub struct ResourceBrowser {
     model: Entity<ClusterModel>,
     services: Arc<dyn ClusterServices>,
     view: View,
+    /// Follows `view`. Replacing it stops following the old one.
+    _snapshots: Task<()>,
     query: ViewQuery,
     table: Entity<TableState<RowsDelegate>>,
     filter: Entity<InputState>,
@@ -778,37 +821,7 @@ impl ResourceBrowser {
         cx: &mut Context<Self>,
     ) -> Self {
         let actions = row_actions(&kind);
-        let actions_width = actions_width(actions.len(), window.rem_size());
-        let mut table_columns = vec![
-            control_column("select", SELECT_WIDTH),
-            control_column("actions", actions_width),
-            Column::new("name", t!("column.name").to_string()).sortable(),
-        ];
-        if kind.namespaced {
-            table_columns
-                .push(Column::new("namespace", t!("column.namespace").to_string()).sortable());
-        }
-        for column in &columns.declared {
-            table_columns
-                .push(Column::new(column.spec.id.to_string(), column.title.to_string()).sortable());
-        }
-        for column in &columns.computed {
-            table_columns.push(Column::new(column.id.clone(), column.title.clone()));
-        }
-        let roles = column_roles(kind.namespaced, &columns);
-        let table_columns: Vec<Column> = table_columns
-            .into_iter()
-            .zip(&roles)
-            .map(|(column, role)| match role.widths() {
-                None => column,
-                Some(widths) => {
-                    let header = header_width(&column, window, cx) + px(2. * CELL_PADDING);
-                    column
-                        .min_width(px(widths.min))
-                        .width(px(widths.initial).max(header.ceil()))
-                }
-            })
-            .collect();
+        let (table_columns, roles) = table_columns(&kind, &columns, window, cx);
         let applied = table_columns.iter().map(|column| column.width).collect();
         let delegate = RowsDelegate {
             rows: Vec::new(),
@@ -861,18 +874,9 @@ impl ResourceBrowser {
         ];
 
         let mut snapshots = view.subscribe();
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let latest = snapshots.borrow_and_update().clone();
-                let applied = this.update_in(cx, |this, window, cx| {
-                    this.apply_snapshot(latest, window, cx);
-                });
-                if applied.is_err() || snapshots.changed().await.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
+        let follow = cx.spawn_in(window, async move |this, cx| {
+            Self::follow(&this, &mut snapshots, cx).await;
+        });
 
         let namespaces = kind.namespaced.then(|| {
             let selected = query.namespaces.iter().cloned().collect::<Vec<_>>();
@@ -922,6 +926,7 @@ impl ResourceBrowser {
             model,
             services,
             view,
+            _snapshots: follow,
             query,
             table,
             filter,
@@ -975,6 +980,127 @@ impl ResourceBrowser {
 
     pub fn namespaces_incomplete(&self) -> bool {
         self.namespaces_incomplete
+    }
+
+    /// Shows the same kind with other columns. The table keeps its columns and
+    /// rows until every row has its new cells, and its filter, checked rows, and
+    /// open object throughout.
+    pub fn set_kind(
+        &mut self,
+        kind: ResourceKind,
+        columns: KindColumns,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.query.clone();
+        let Some(view) = self.services.open_view(&self.key.context, &kind, query) else {
+            return;
+        };
+        self.kind = kind;
+        let mut snapshots = view.subscribe();
+        self._snapshots = cx.spawn_in(window, async move |this, cx| {
+            if snapshots.wait_for(|latest| latest.synced).await.is_err() {
+                return;
+            }
+            let switched = this.update_in(cx, |this, window, cx| {
+                this.switch_columns(view, columns, window, cx);
+            });
+            if switched.is_err() {
+                return;
+            }
+            Self::follow(&this, &mut snapshots, cx).await;
+        });
+    }
+
+    /// Applies snapshots until the browser closes or their view ends.
+    async fn follow(
+        this: &WeakEntity<Self>,
+        snapshots: &mut watch::Receiver<Arc<Snapshot>>,
+        cx: &mut AsyncWindowContext,
+    ) {
+        loop {
+            let latest = snapshots.borrow_and_update().clone();
+            let applied = this.update_in(cx, |this, window, cx| {
+                this.apply_snapshot(latest, window, cx);
+            });
+            if applied.is_err() || snapshots.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Replaces the view and the columns its rows have cells for. Widths the
+    /// user chose and the sort stay on their columns.
+    fn switch_columns(
+        &mut self,
+        view: View,
+        columns: KindColumns,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut table_columns, roles) = table_columns(&self.kind, &columns, window, cx);
+        let delegate = self.table.read(cx).delegate();
+        let old_keys: Vec<SharedString> = delegate
+            .table_columns
+            .iter()
+            .map(|column| column.key.clone())
+            .collect();
+        let sort = self.query.sort.and_then(|(key, direction)| {
+            let key = match key {
+                SortKey::Column(index) => {
+                    let id = &delegate.columns.declared[index].spec.id;
+                    SortKey::Column(columns.declared.iter().position(|c| c.spec.id == *id)?)
+                }
+                other => other,
+            };
+            Some((key, direction))
+        });
+        self.query.sort = sort;
+
+        let mut user_sized = HashSet::new();
+        for (index, column) in table_columns.iter_mut().enumerate() {
+            if let Some(old) = old_keys.iter().position(|key| *key == column.key)
+                && self.user_sized.contains(&old)
+            {
+                column.width = self.applied[old];
+                user_sized.insert(index);
+            }
+        }
+        self.user_sized = user_sized;
+        self.applied = table_columns.iter().map(|column| column.width).collect();
+        self.fitted = false;
+        self.fitted_computed.clear();
+        self.computing.clear();
+
+        let lead = self.table.read(cx).delegate().leading_columns();
+        let sorted = sort.map(|(key, direction)| {
+            let index = match key {
+                SortKey::Name => ACTIONS_COLUMN + 1,
+                SortKey::Namespace => ACTIONS_COLUMN + 2,
+                SortKey::Column(index) => lead + index,
+            };
+            let ascending = direction == SortDirection::Ascending;
+            // A time shows the sort of its age.
+            let ascending = ascending != (roles[index] == ColumnRole::Timestamp);
+            (index, ascending)
+        });
+        if let Some((index, ascending)) = sorted {
+            table_columns[index].sort = Some(if ascending {
+                ColumnSort::Ascending
+            } else {
+                ColumnSort::Descending
+            });
+        }
+        self.table.update(cx, |table, cx| {
+            let delegate = table.delegate_mut();
+            delegate.table_columns = table_columns;
+            delegate.columns = columns;
+            delegate.roles = roles;
+            delegate.computed.clear();
+            table.refresh(cx);
+        });
+        self.view = view;
+        self.apply_query(cx);
     }
 
     fn apply_query(&mut self, cx: &mut Context<Self>) {

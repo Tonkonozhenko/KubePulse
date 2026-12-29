@@ -151,11 +151,22 @@ impl ClusterTab {
         let served = model
             .status(&self.key.context)
             .map(|status| status.resources.clone());
-        if self.browser.is_none()
-            && let (Some(wanted), Some(served)) = (self.kind.clone(), served)
-            && let Some(kind) = served.iter().find(|kind| kind_ref(kind) == wanted).cloned()
-        {
-            self.open_kind(kind, window, cx);
+        let (Some(wanted), Some(served)) = (self.kind.clone(), served) else {
+            return;
+        };
+        let Some(kind) = served.iter().find(|kind| kind_ref(kind) == wanted).cloned() else {
+            return;
+        };
+        match self.browser.clone() {
+            None => self.open_kind(kind, window, cx),
+            // A custom resource's columns can arrive after its table opened.
+            Some(browser) if browser.read(cx).kind().printer_columns != kind.printer_columns => {
+                let columns = columns_for(&kind, &self.services.contributions());
+                browser.update(cx, |browser, cx| {
+                    browser.set_kind(kind, columns, window, cx);
+                });
+            }
+            Some(_) => {}
         }
     }
 

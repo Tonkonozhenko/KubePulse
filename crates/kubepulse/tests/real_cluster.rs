@@ -517,7 +517,10 @@ fn browses_a_real_cluster() {
     // A definition installed now joins the navigation with no reconnect.
     assert!(served(&state, "Widget").is_none());
     kubectl.apply(WIDGET_DEFINITION);
-    let widgets = wait_for("the new kind", WAIT, || served(&state, "Widget"));
+    // Its columns can follow the kind itself.
+    let widgets = wait_for("the new kind", WAIT, || {
+        served(&state, "Widget").filter(|kind| !kind.printer_columns.is_empty())
+    });
     let resources = state.borrow().status(CONTEXT).unwrap().resources.clone();
     assert!(every_kind(&navigation(&resources, &contributions)).contains(&widgets));
     assert_eq!(
