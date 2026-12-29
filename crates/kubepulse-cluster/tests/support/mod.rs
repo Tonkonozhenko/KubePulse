@@ -87,12 +87,16 @@ pub enum Auth {
     Command(String),
 }
 
+/// The helper that `cargo test` builds as an example. How deep test binaries
+/// sit below the directory holding `examples` depends on the Cargo version.
 pub fn helper_path() -> PathBuf {
-    let tests = env::current_exe().unwrap();
-    let target = tests.parent().unwrap().parent().unwrap();
-    target
-        .join("examples")
-        .join(format!("fake_credential_helper{}", env::consts::EXE_SUFFIX))
+    let helper = format!("examples/fake_credential_helper{}", env::consts::EXE_SUFFIX);
+    env::current_exe()
+        .unwrap()
+        .ancestors()
+        .map(|directory| directory.join(&helper))
+        .find(|path| path.is_file())
+        .expect("cargo test builds the helper example")
 }
 
 fn user_yaml(auth: &Auth) -> String {
