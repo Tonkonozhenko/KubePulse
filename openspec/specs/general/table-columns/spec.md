@@ -100,9 +100,16 @@ The checkbox and row actions columns SHALL keep their fixed widths and SHALL NOT
 
 ### Requirement: Actions column fits its buttons
 
-The row actions column SHALL be exactly as wide as its buttons, the gaps between them, and its cell padding, so that it holds no empty space beside the last button.
+The row actions column SHALL be exactly as wide as its buttons and the gaps between them, with no padding, so that it holds no empty space on either side of the buttons.
 
 #### Scenario: Pod actions
 
 - **WHEN** a Pod table shows its five row actions
-- **THEN** the actions column ends just after the fifth button's cell padding
+- **THEN** the actions column starts at the first button's left edge and ends at the fifth button's right edge
+
+### Requirement: Containers column fits as drawn
+The Containers column SHALL be measured as its cells are drawn, including the squares and the gaps between them, so that a fitted column cuts off no square.
+
+#### Scenario: Pods with different container counts
+- **WHEN** the first rows of a Pods table arrive with pods of one, two, and five containers
+- **THEN** the Containers column shows all five squares of the five-container pod

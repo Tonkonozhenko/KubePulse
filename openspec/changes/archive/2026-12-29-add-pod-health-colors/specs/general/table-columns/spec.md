@@ -3,11 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: Containers column fits as drawn
-The Containers column SHALL be measured as its cells are drawn, including the ready count, the squares, and the gaps between them, so that a fitted column cuts off no square.
+The Containers column SHALL be measured as its cells are drawn, including the squares and the gaps between them, so that a fitted column cuts off no square.
 
 #### Scenario: Pods with different container counts
 - **WHEN** the first rows of a Pods table arrive with pods of one, two, and five containers
-- **THEN** the Containers column shows the five-container pod's count and all five squares
+- **THEN** the Containers column shows all five squares of the five-container pod
 
 ## MODIFIED Requirements
 

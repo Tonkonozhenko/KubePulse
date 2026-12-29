@@ -48,7 +48,7 @@ Issues, in this order:
 
 1. `deletionTimestamp` is set: one `Deleting` issue (Attention), and nothing else is checked, because containers losing readiness is expected then.
 2. Phase `Succeeded`: no issues.
-3. Each failing container, including init containers: Failing, with its reason and exit code.
+3. Each failing container, including init containers but not ephemeral ones, whose debugging sessions say nothing about the pod: Failing, with its reason and exit code.
 4. A running container with `started: false` and a `startupProbe`: startup probe not passed. Otherwise, a running container that is not ready and has a `readinessProbe`: readiness probe not passing. Both are Attention.
 5. Condition `Ready` is False with reason `ReadinessGatesNotReady`: Attention, with its message.
 6. Condition `PodScheduled` is False: Attention, with its message.
@@ -73,12 +73,12 @@ Status needs no contract change. `ColumnSource::Status` already lets the host pi
 
 Every variant is at most as large as `Text`, so `Cell` does not grow.
 
-`Cell` gets one text method and one comparison, which replace the matches in `query.rs` and `cell_text`. `Flagged` compares and filters as its text, and `Restarts` as its number, mixed freely with the plain variants. `Containers` has the text `1/2`, compares by worst health and then by the number of affected containers, and filters on that text and its reasons. It does not filter on container names, because a shared sidecar's name would match every pod.
+`Cell` gets one text method and one comparison, which replace the matches in `query.rs` and `cell_text`. `Flagged` compares and filters as its text, and `Restarts` as its number, mixed freely with the plain variants. `Containers` has the text `1/2`, which only copying shows, compares by worst health and then by the number of affected containers, and filters on its reasons. It does not filter on container names, because a shared sidecar's name would match every pod.
 
 ### D4: Drawing
 
 - **Status**: `cell_tone` returns the worse of the text's tone and the issues' severity. Neutral and success rank lowest. The tooltip has one line per issue. `DetailView` keeps the evaluated cell instead of a string and draws its header tag through the same function.
-- **Containers**: the count, then 8 px rounded squares with 2 px gaps, colored from the theme. Past ten, a `+N` in the color of the worst hidden container. The column gets its own `ColumnRole::Containers` (110 / 60 / 240), and `content_width` measures the count and squares of the widest cell.
+- **Containers**: 8 px rounded squares with 2 px gaps, colored from the theme. Past ten, a `+N` in the color of the worst hidden container. The column gets its own `ColumnRole::Containers` (110 / 60 / 240), and `content_width` measures the squares of the widest cell.
 - **Restarts**: the total. If the last termination is under an hour old, the text is `3 (5m)`, using `age()`, in the theme's warning color. The one-second redraw makes it expire. `cell_text` stays the plain total, so copying gives `3`.
 
 Probe and state wording comes from `locales/en.json`. Reasons and messages are shown as received.

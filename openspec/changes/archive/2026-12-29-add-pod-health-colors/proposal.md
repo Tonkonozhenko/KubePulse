@@ -6,7 +6,7 @@ The pod list hides most problems. A pod whose readiness probe fails still shows 
 
 ## What Changes
 
-- A **Containers** column shows the ready count and one square per container, such as `1/2 ■■`, colored by each container's state. Hovering lists every container's name, state, and reason.
+- A **Containers** column shows one square per container, such as `■■`, colored by each container's state. Hovering lists every container's name, state, and reason.
 - A pod's **Status** keeps its text as received but takes the color of the pod's worst problem: a running pod whose readiness or startup probe has not passed turns warning colored, and one with a failing container turns danger colored. Hovering lists the problems.
 - **Restarts** becomes the total over the pod's containers. When the last restart was within an hour, the cell shows how long ago and turns warning colored, such as `3 (5m)`.
 - The detail panel gets a **Containers** section with each container's state, readiness, restarts, and last termination.

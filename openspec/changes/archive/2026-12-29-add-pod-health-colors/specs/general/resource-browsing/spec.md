@@ -3,19 +3,19 @@
 ## ADDED Requirements
 
 ### Requirement: Pod tables show each container's state
-A Pods table SHALL have a Containers column showing how many containers are ready out of the total, followed by one colored square per container in the pod's order. Init containers that keep running as sidecars SHALL count, and other init containers SHALL NOT. After ten squares, the rest SHALL be summarized as a number colored by the worst of them.
+A Pods table SHALL have a Containers column showing one colored square per container in the pod's order, with no count. Copying a cell SHALL give how many containers are ready out of the total. Init containers that keep running as sidecars SHALL be included, and other init containers SHALL NOT. After ten squares, the rest SHALL be summarized as a number colored by the worst of them.
 
 #### Scenario: One container not ready
 - **WHEN** a pod has two containers and only the first is ready
-- **THEN** the cell shows `1/2` and two squares, the first in the success color
+- **THEN** the cell shows two squares, the first in the success color, and copying it gives `1/2`
 
 #### Scenario: Sidecar
 - **WHEN** a pod has one regular container and one init container that keeps running as a sidecar, and both are ready
-- **THEN** the cell shows `2/2` and two squares
+- **THEN** the cell shows two squares
 
 #### Scenario: Finished init container
 - **WHEN** a pod's ordinary init container has completed
-- **THEN** it has no square and does not change the count
+- **THEN** it has no square
 
 #### Scenario: Many containers
 - **WHEN** a pod has 13 containers and one of the last three is failing
@@ -48,7 +48,7 @@ Hovering over a Containers cell SHALL list every counted container by name with 
 - **THEN** the tooltip says that `app` is ready and that `proxy` is waiting, with `ImagePullBackOff`
 
 ### Requirement: Containers column sorts and filters by health
-Sorting the Containers column descending SHALL put pods with failing containers first, then pods with containers needing attention, then the rest, and among equals the pod with more affected containers first. The table's text filter SHALL match the ready count and container reasons.
+Sorting the Containers column descending SHALL put pods with failing containers first, then pods with containers needing attention, then the rest, and among equals the pod with more affected containers first. The table's text filter SHALL match container reasons.
 
 #### Scenario: Find unhealthy pods
 - **WHEN** the user sorts the Containers column descending
@@ -59,7 +59,7 @@ Sorting the Containers column descending SHALL put pods with failing containers 
 - **THEN** every pod with a container waiting for that reason is shown
 
 ### Requirement: Pod status color reflects problems
-A pod's status tag SHALL keep its text and SHALL be colored by the worst of that text and the pod's problems. A container that cannot start or ended with an error, including an init container, SHALL be a danger. A probe that has not passed, an unmet readiness gate, a pod that cannot be scheduled, and a pod being deleted SHALL be warnings. The table and the detail panel MUST show the same color.
+A pod's status tag SHALL keep its text and SHALL be colored by the worst of that text and the pod's problems. A container that cannot start or ended with an error, including an init container, SHALL be a danger. A probe that has not passed, an unmet readiness gate, a pod that cannot be scheduled, and a pod being deleted SHALL be warnings. Ephemeral containers SHALL NOT affect the color. The table and the detail panel MUST show the same color.
 
 #### Scenario: Readiness probe not passing
 - **WHEN** a pod's phase is `Running` and a container's readiness probe is not passing
@@ -72,6 +72,10 @@ A pod's status tag SHALL keep its text and SHALL be colored by the worst of that
 #### Scenario: Init container crash-looping
 - **WHEN** a pod's init container is waiting with reason `CrashLoopBackOff`
 - **THEN** its status is danger colored
+
+#### Scenario: Debugging session ended with an error
+- **WHEN** a healthy running pod has an ephemeral container that ended with a non-zero exit code
+- **THEN** its status stays success colored, and has no tooltip
 
 #### Scenario: Pod being deleted
 - **WHEN** a pod is being deleted and its containers are no longer ready
