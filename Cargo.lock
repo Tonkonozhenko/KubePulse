@@ -4512,7 +4512,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "kubepulse-builtin",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse-builtin"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "kubepulse-extension-api",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse-cluster"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "backon",
  "filedescriptor",
@@ -4569,7 +4569,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse-extension-api"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -4578,7 +4578,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse-extension-host"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "kubepulse-extension-api",
@@ -4589,7 +4589,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "internment",
  "kubepulse-cluster",
@@ -4602,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "kubepulse-ui"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "alacritty_terminal",
  "async-trait",
